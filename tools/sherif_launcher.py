@@ -10,9 +10,17 @@ BUNDLE = Path(getattr(sys, '_MEIPASS', ROOT))
 
 def main():
     if not os.environ.get('SHERIF_DATA_DIR'):
-        os.environ['SHERIF_DATA_DIR'] = str(Path(os.environ['LOCALAPPDATA']) / 'SHERIF' / 'data')
-    Path(os.environ['SHERIF_DATA_DIR']).mkdir(parents=True, exist_ok=True)
-    os.chdir(ROOT)
+        binding = ROOT / 'SHERIF_DATA_DIR.txt'
+        if binding.exists():
+            target = Path(binding.read_text(encoding='utf-8-sig').strip())
+            if not target.is_absolute() or not target.is_dir():
+                raise ValueError('Configured SHERIF data directory is unavailable')
+            os.environ['SHERIF_DATA_DIR'] = str(target.resolve())
+        else:
+            os.environ['SHERIF_DATA_DIR'] = str(Path(os.environ['LOCALAPPDATA']) / 'SHERIF' / 'data')
+    data = Path(os.environ['SHERIF_DATA_DIR'])
+    data.mkdir(parents=True, exist_ok=True)
+    os.chdir(data)
     for stream in ('stdout', 'stderr'):
         if getattr(sys, stream, None) is None:
             setattr(sys, stream, open(os.devnull, 'w', encoding='utf-8'))

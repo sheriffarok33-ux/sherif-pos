@@ -9,7 +9,7 @@ import streamlit as _page_client_errors
 _page_client_errors.set_option('client.showErrorDetails','none' if isinstance(_page_client_errors.get_option('client.showErrorDetails'),str) else False)
 # Compatibility for already installed launchers: same guarded close listener.
 import os as _pos_host_os
-if _pos_host_os.name == 'nt' and server_enabled():
+if _pos_host_os.name == 'nt' and (server_enabled() or (getattr(_update_sys, 'frozen', False) and _UpdatePath(_update_sys.executable).name.casefold() == 'pos.exe')):
     from pathlib import Path as _PosHostPath
     from central_updater import start_close_listener as _pos_start_close_listener, read_json as _pos_read_json
     import sys as _pos_host_sys

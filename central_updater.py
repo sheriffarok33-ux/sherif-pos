@@ -1300,6 +1300,7 @@ def start_update_service(root=ROOT):
     # Onefile installations use the independent signed-candidate worker.
     if getattr(sys, "frozen", False) and Path(sys.executable).name.casefold() == "pos.exe":
         start_sherif_update_service(root)
+        start_idle_monitor(root)
         return
     with _THREAD_LOCK:
         if _STARTED:
