@@ -1,6 +1,9 @@
 from sherif_network import server_enabled
 from central_updater import start_update_service, mark_update_healthy, show_update_status
-if server_enabled(): start_update_service()
+import sys as _update_sys
+from pathlib import Path as _UpdatePath
+if server_enabled() or (getattr(_update_sys, 'frozen', False) and _UpdatePath(_update_sys.executable).name.casefold() == 'pos.exe'):
+    start_update_service()
 from views.page_guard import guarded_page_call as _guarded_page_call
 import streamlit as _page_client_errors
 _page_client_errors.set_option('client.showErrorDetails','none' if isinstance(_page_client_errors.get_option('client.showErrorDetails'),str) else False)
@@ -58,7 +61,8 @@ def initialize_app_database():
 
 
 initialize_app_database()
-if server_enabled(): mark_update_healthy()
+if server_enabled() or (getattr(_update_sys, 'frozen', False) and _UpdatePath(_update_sys.executable).name.casefold() == 'pos.exe'):
+    mark_update_healthy()
 # Local-first: do not contact the central server during application startup.
 # Remote initialization/synchronization is performed only after a login attempt.
 

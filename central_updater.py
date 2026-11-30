@@ -716,6 +716,36 @@ def discover_and_stage_sherif_release(root, owner, repository, device_id=None):
     return stage_sherif_candidate(root,envelope,previous,release['package_url'],device_id=device_id)
 
 
+def start_sherif_update_service(root=ROOT):
+    """Check the configured release channel and defer replacement until POS exits."""
+    import builtins
+    if getattr(builtins, '_sherif_update_service_started', False):
+        return
+    builtins._sherif_update_service_started = True
+    root = Path(root).resolve()
+
+    def check():
+        while True:
+            try:
+                stage = checked_path(root, '.updates/sherif')
+                worker = checked_path(root, 'sherif_update_worker.exe')
+                if not worker.is_file():
+                    raise ValueError('Independent update worker is not installed')
+                if not (stage/'request.json').is_file():
+                    identity = device_identity(root)
+                    discover_and_stage_sherif_release(root, 'sheriffarok33-ux', 'sherif-pos',
+                                                      identity.get('device_id') if identity else None)
+                subprocess.Popen([str(worker), '--root', str(root), '--wait'], cwd=str(root),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                return
+            except Exception as exc:
+                _STATUS.update(state='update_unavailable', error_type=type(exc).__name__)
+            time.sleep(3600)
+
+    threading.Thread(target=check, name='sherif-update-check', daemon=True).start()
+
+
 def _recover_sherif_update(root):
     """Offline rollback of a signed previous executable; never touch customer data."""
     root=Path(root).resolve();journal_path=checked_path(root,'.updates/sherif/transaction.json')
@@ -797,6 +827,10 @@ def install_sherif_candidate(root, package, envelope, previous_envelope, current
 def mark_update_healthy(root=ROOT):
     root = Path(root)
     atomic_json(root/".updates/startup-health.json",dict(version_info(root),pid=os.getpid(),state="ready"))
+    nonce = os.environ.get('SHERIF_UPDATE_HEALTH_NONCE', '')
+    if re.fullmatch(r'[a-f0-9]{32}', nonce):
+        atomic_json(checked_path(root, '.updates/sherif/health-' + nonce + '.json'),
+                    {'nonce': nonce, 'state': 'ready', 'pid': os.getpid(), 'parent_pid': os.getppid()})
     path = root / ".updates" / "transaction.json"
     journal = read_json(path)
     if journal.get("state") == "trial" and journal.get("attempted"):
@@ -1263,8 +1297,9 @@ def start_update_service(root=ROOT):
     global _STARTED, _APP_LOCK, _STATUS, _SCHEDULED, _CHECK_LOCK
     if os.name != "nt":
         return
-    # SHERIF onefile updates remain disabled until its independent worker and trust are provisioned.
+    # Onefile installations use the independent signed-candidate worker.
     if getattr(sys, "frozen", False) and Path(sys.executable).name.casefold() == "pos.exe":
+        start_sherif_update_service(root)
         return
     with _THREAD_LOCK:
         if _STARTED:

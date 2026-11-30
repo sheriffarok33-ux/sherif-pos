@@ -4,10 +4,19 @@
 #ifndef OutputDir
   #error OutputDir is required
 #endif
+#ifndef WorkerExe
+  #error WorkerExe is required
+#endif
+#ifndef UpdateKeys
+  #error UpdateKeys is required
+#endif
+#ifndef BaselineEnvelope
+  #error BaselineEnvelope is required
+#endif
 [Setup]
 AppId={{D5CE4E29-AD76-480E-A90D-34A987D2DE83}
 AppName=SHERIF
-AppVersion=1.0.0
+AppVersion=1.0.5
 DefaultDirName={localappdata}\Programs\SHERIF
 DefaultGroupName=SHERIF
 PrivilegesRequired=lowest
@@ -22,9 +31,12 @@ Uninstallable=not IsIsolatedTest
 CreateUninstallRegKey=not IsIsolatedTest
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "pos.exe"; Flags: ignoreversion
+Source: "{#WorkerExe}"; DestDir: "{app}"; DestName: "sherif_update_worker.exe"; Flags: ignoreversion
+Source: "{#UpdateKeys}"; DestDir: "{app}"; DestName: "update_public_keys.json"; Flags: onlyifdoesntexist
+Source: "{#BaselineEnvelope}"; DestDir: "{app}\.updates\sherif"; DestName: "last-good-envelope.json"; Flags: onlyifdoesntexist
 [Icons]
-Name: "{group}\SHERIF"; Filename: "{app}\pos.exe"
-Name: "{autodesktop}\SHERIF"; Filename: "{app}\pos.exe"
+Name: "{group}\SHERIF"; Filename: "{app}\pos.exe"; Check: not IsIsolatedTest
+Name: "{autodesktop}\SHERIF"; Filename: "{app}\pos.exe"; Check: not IsIsolatedTest
 [Code]
 function IsIsolatedTest: Boolean;
 var I: Integer;

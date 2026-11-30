@@ -1,8 +1,4 @@
-"""Offline SHERIF update worker; invoke independently only after closing POS.
-
-No network download and no process termination. Health is a local startup signal;
-production release remains disabled until the worker and launcher are packaged/tested.
-"""
+"""Independent offline worker; wait for normal POS shutdown without terminating it."""
 import argparse
 import hashlib
 import json
@@ -84,8 +80,17 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--root',required=True)
     parser.add_argument('--timeout',type=float,default=45)
+    parser.add_argument('--wait',action='store_true')
     args=parser.parse_args()
-    print(json.dumps(run(args.root,args.timeout),ensure_ascii=False))
+    root=Path(args.root).resolve()
+    lock=updater.lock_file(updater.checked_path(root,'.updates/sherif/launcher.lock'),timeout=0)
+    try:
+        if args.wait:
+            while updater.installed_pos_image_present(root,'pos.exe'):
+                time.sleep(2)
+        print(json.dumps(run(root,args.timeout),ensure_ascii=False))
+    finally:
+        lock.close()
 
 
 if __name__=='__main__':main()
