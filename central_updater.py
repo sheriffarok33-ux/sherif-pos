@@ -1208,8 +1208,17 @@ def wait_for_update_owner_exit(pid,root,timeout=120):
         if ctypes.get_last_error()==87:return True
         raise OSError('Cannot verify update owner')
     try:
+        # A signaled process handle proves the owner has exited. Check it before
+        # querying the image name, which can fail for an already-terminated PID.
+        result=k.WaitForSingleObject(handle,0)
+        if result==0:return True
+        if result!=258:raise OSError('Cannot inspect update owner state')
         name=ctypes.create_unicode_buffer(32768);size=wintypes.DWORD(len(name))
-        if not k.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(size)):raise OSError('Cannot identify update owner')
+        if not k.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(size)):
+            # Close the race where the owner exits while its image is queried.
+            result=k.WaitForSingleObject(handle,0)
+            if result==0:return True
+            raise OSError('Cannot identify update owner')
         if Path(name.value).resolve() not in (Path(root).resolve()/'AbuZaidPOS.exe',Path(root).resolve()/'pos.exe'):return True
         result=k.WaitForSingleObject(handle,int(timeout*1000))
         if result==0:return True
