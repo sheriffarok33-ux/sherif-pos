@@ -1,0 +1,106 @@
+name: SHERIF 1.0.13 updater bootstrap asset
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/worker-bootstrap.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sherif-worker-bootstrap-1-0-13
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout official source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Build only the signed updater worker
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
+          New-Item -ItemType Directory -Force build/bootstrap/worker,build/bootstrap/work,build/bootstrap/spec | Out-Null
+          python -m PyInstaller --noconfirm --onefile --noconsole --name SHERIF_update_worker --paths . --distpath build/bootstrap/worker --workpath build/bootstrap/work --specpath build/bootstrap/spec tools/sherif_update_worker.py
+          if ($LASTEXITCODE -ne 0) { throw 'Updater worker build failed.' }
+          python tools/check_distribution.py build/bootstrap/worker
+          if ($LASTEXITCODE -ne 0) { throw 'Updater worker distribution check failed.' }
+
+      - name: Extend the existing v1.0.13 trust envelope
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHERIF_SIGNING_KEY: ${{ secrets.SHERIF_SIGNING_KEY }}
+        run: |
+          New-Item -ItemType Directory -Force build/bootstrap/input,build/bootstrap/output | Out-Null
+          gh release download v1.0.13 --repo sheriffarok33-ux/sherif-pos --pattern sherif-windows-envelope.json --dir build/bootstrap/input
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the published 1.0.13 envelope.' }
+          @'
+          import base64, hashlib, json, os, re
+          from pathlib import Path
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          import central_updater
+
+          worker = Path('build/bootstrap/worker/SHERIF_update_worker.exe')
+          old_path = Path('build/bootstrap/input/sherif-windows-envelope.json')
+          keys = json.loads(Path('update_public_keys.json').read_text(encoding='utf-8-sig'))
+          original = json.loads(old_path.read_text(encoding='utf-8-sig'))
+          manifest = central_updater.verify_envelope(original, keys)
+          if (manifest.get('version') != '1.0.13' or manifest.get('release_seq') != 85
+                  or manifest.get('component') != 'windows'):
+              raise SystemExit('The existing official release is not the expected 1.0.13 Windows release.')
+
+          private_text = os.environ['SHERIF_SIGNING_KEY'].encode('utf-8')
+          if not private_text.startswith(b'-----BEGIN'):
+              private_text = base64.b64decode(private_text, validate=True)
+          private = serialization.load_pem_private_key(private_text, password=None)
+          public = keys['sherif-official-2026-v1']
+          numbers = private.public_key().public_numbers()
+          if numbers.n != int(public['n'], 16) or numbers.e != public['e']:
+              raise SystemExit('Signing key does not match the pinned public trust anchor.')
+          if not 3072 <= private.key_size <= 8192 or numbers.e != 65537:
+              raise SystemExit('Unsupported signing key parameters.')
+
+          worker_hash = hashlib.sha256(worker.read_bytes()).hexdigest()
+          allowed = manifest.get('approved_worker_host_sha256')
+          if not isinstance(allowed, list) or any(not re.fullmatch(r'[a-f0-9]{64}', x) for x in allowed):
+              raise SystemExit('The release worker trust list is invalid.')
+          manifest['approved_worker_host_sha256'] = sorted(set(allowed) | {worker_hash})
+
+          payload = json.dumps(manifest, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+          signature = private.sign(payload, padding.PKCS1v15(), hashes.SHA256())
+          updated = {
+              'key_id': 'sherif-official-2026-v1',
+              'payload': base64.b64encode(payload).decode('ascii'),
+              'signature': base64.b64encode(signature).decode('ascii'),
+          }
+          verified = central_updater.verify_envelope(updated, keys)
+          if verified.get('package_sha256') != manifest.get('package_sha256'):
+              raise SystemExit('The application package digest changed unexpectedly.')
+          Path('build/bootstrap/output/sherif-windows-envelope.json').write_text(
+              json.dumps(updated, separators=(',', ':')), encoding='utf-8')
+          Path('build/bootstrap/worker.sha256').write_text(worker_hash, encoding='ascii')
+          print('Existing 1.0.13 envelope re-signed; worker hash verified and added. No version or package changed.')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Worker trust-envelope update failed.' }
+          Copy-Item build/bootstrap/worker/SHERIF_update_worker.exe build/bootstrap/output/SHERIF_update_worker.exe
+
+      - name: Add worker and revised envelope to the existing release (no new tag)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload v1.0.13 build/bootstrap/output/SHERIF_update_worker.exe build/bootstrap/output/sherif-windows-envelope.json --clobber --repo sheriffarok33-ux/sherif-pos
+          if ($LASTEXITCODE -ne 0) { throw 'Could not update assets on the existing v1.0.13 release.' }
