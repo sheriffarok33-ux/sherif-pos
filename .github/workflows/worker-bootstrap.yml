@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
+          python -m pip install cryptography==50.0.2 pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
           New-Item -ItemType Directory -Force build/bootstrap/worker,build/bootstrap/work,build/bootstrap/spec | Out-Null
           python -m PyInstaller --noconfirm --onefile --noconsole --name SHERIF_update_worker --paths . --distpath build/bootstrap/worker --workpath build/bootstrap/work --specpath build/bootstrap/spec tools/sherif_update_worker.py
           if ($LASTEXITCODE -ne 0) { throw 'Updater worker build failed.' }
