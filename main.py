@@ -14,6 +14,7 @@ import streamlit as _page_client_errors
 _page_client_errors.set_option('client.showErrorDetails','none' if isinstance(_page_client_errors.get_option('client.showErrorDetails'),str) else False)
 # Compatibility for already installed launchers: same guarded close listener.
 import os as _pos_host_os
+_pos_is_local_exe = False
 if _pos_host_os.name == 'nt':
     from pathlib import Path as _PosHostPath
     import sys as _pos_host_sys
