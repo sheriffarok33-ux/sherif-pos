@@ -1,4 +1,4 @@
-"""SHERIF signed, data-preserving updater. Standard library only.
+"""Abu Zaid signed, data-preserving updater. Standard library only.
 Trust anchor is provisioned offline; this module cannot update itself.
 Signature: RSASSA-PKCS1-v1_5/SHA-256, RFC 8017, minimum RSA 3072 bits.
 """
@@ -604,7 +604,7 @@ def _sherif_verified_original(root, journal, keys):
     return content
 
 
-def discover_sherif_github_release(owner, repository):
+def discover_sherif_github_release(owner, repository, release_tag=None):
     """Discover explicit release assets; the caller must verify the signed envelope."""
     from urllib.parse import urlsplit
     if not isinstance(owner,str) or not isinstance(repository,str):
@@ -613,13 +613,17 @@ def discover_sherif_github_release(owner, repository):
         raise ValueError('Invalid GitHub repository')
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',repository) or repository in ('.','..'):
         raise ValueError('Invalid GitHub repository')
-    endpoint='https://api.github.com/repos/'+owner+'/'+repository+'/releases/latest'
+    if release_tag is not None and (not isinstance(release_tag,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',release_tag) or release_tag in ('.','..')):
+        raise ValueError('Invalid GitHub release tag')
+    endpoint='https://api.github.com/repos/'+owner+'/'+repository+'/releases/'+('latest' if release_tag is None else 'tags/'+release_tag)
     payload=fetch(endpoint,512*1024,headers={'Accept':'application/vnd.github+json','User-Agent':'SHERIF-updater'})
     release=json.loads(payload)
-    if not isinstance(release,dict) or release.get('draft') is not False or release.get('prerelease') is not False:
+    if (not isinstance(release,dict) or release.get('draft') is not False
+            or type(release.get('prerelease')) is not bool
+            or (release_tag is None and release['prerelease'])):
         raise ValueError('Invalid GitHub release')
     tag=release.get('tag_name')
-    if not isinstance(tag,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',tag) or tag in ('.','..'):
+    if not isinstance(tag,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',tag) or tag in ('.','..') or (release_tag is not None and tag!=release_tag):
         raise ValueError('Invalid GitHub release tag')
     assets=release.get('assets')
     if not isinstance(assets,list):
@@ -700,7 +704,7 @@ def stage_sherif_candidate(root, envelope, previous_envelope, package_url, devic
         lock.close()
 
 
-def discover_and_stage_sherif_release(root, owner, repository, device_id=None):
+def discover_and_stage_sherif_release(root, owner, repository, device_id=None, release_tag=None):
     """Discover a release and stage it after verification; never install automatically."""
     root=Path(root).resolve()
     previous=read_json(checked_path(root,'.updates/sherif/last-good-envelope.json'))
@@ -710,40 +714,42 @@ def discover_and_stage_sherif_release(root, owner, repository, device_id=None):
     if not keys:
         raise ValueError('Update trust is not configured')
     # Reject an untrusted baseline before contacting the release channel.
-    verify_envelope(previous,keys)
-    release=discover_sherif_github_release(owner,repository)
+    baseline=verify_envelope(previous,keys)
+    release=discover_sherif_github_release(owner,repository,release_tag)
     envelope=json.loads(fetch_github_asset(release['envelope_url'],512*1024))
+    candidate=verify_envelope(envelope,keys)
+    sequence=baseline.get('release_seq')
+    if type(sequence) is not int:raise ValueError('Invalid signed baseline')
+    if candidate.get('audience')=='devices' and not device_id:
+        raise ValueError('Device identity required for targeted update')
+    if candidate.get('release_seq')==sequence:
+        validate_manifest(candidate,{'release_seq':sequence-1},device_id=device_id,sherif_exe=True)
+        current=_sherif_exe_item(baseline);published=_sherif_exe_item(candidate)
+        installed=checked_path(root,'pos.exe')
+        if (version_info(root)['release_seq']!=sequence or current!=published or not installed.is_file()
+                or installed.stat().st_size!=current['size']
+                or hashlib.sha256(installed.read_bytes()).hexdigest()!=current['sha256']):
+            raise ValueError('Installed executable does not match signed current release')
+        return {'state':'current','release_seq':sequence}
     return stage_sherif_candidate(root,envelope,previous,release['package_url'],device_id=device_id)
 
 
-def start_sherif_update_service(root=ROOT):
-    """Check the configured release channel and defer replacement until POS exits."""
-    import builtins
-    if getattr(builtins, '_sherif_update_service_started', False):
-        return
-    builtins._sherif_update_service_started = True
-    root = Path(root).resolve()
-
-    def check():
-        while True:
-            try:
-                stage = checked_path(root, '.updates/sherif')
-                worker = checked_path(root, 'sherif_update_worker.exe')
-                if not worker.is_file():
-                    raise ValueError('Independent update worker is not installed')
-                if not (stage/'request.json').is_file():
-                    identity = device_identity(root)
-                    discover_and_stage_sherif_release(root, 'sheriffarok33-ux', 'sherif-pos',
-                                                      identity.get('device_id') if identity else None)
-                subprocess.Popen([str(worker), '--root', str(root), '--wait'], cwd=str(root),
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                return
-            except Exception as exc:
-                _STATUS.update(state='update_unavailable', error_type=type(exc).__name__)
-            time.sleep(3600)
-
-    threading.Thread(target=check, name='sherif-update-check', daemon=True).start()
+def prepare_and_schedule_sherif_release(root, owner, repository, release_tag=None):
+    """Stage a verified release and schedule its signed worker for a safe exit."""
+    root=Path(root).resolve()
+    identity=device_identity(root)
+    device_id=identity.get('device_id') if identity else None
+    staged=discover_and_stage_sherif_release(root,owner,repository,device_id=device_id,release_tag=release_tag)
+    if staged.get('state')=='current':
+        revision=identity_revision(identity) if identity else None
+        _STATUS.update(state='current',available_release_seq=staged['release_seq'],
+                       installed_release_seq=staged['release_seq'],checked_identity=revision,
+                       last_update_check=int(time.time()))
+        return staged
+    if staged.get('state')!='staged':raise RuntimeError('Update was not staged')
+    if not schedule_sherif_after_exit(root):raise RuntimeError('An update is already scheduled')
+    _STATUS.update(state='ready_after_exit',phase='waiting_owner_exit',available_release_seq=staged['release_seq'])
+    return staged
 
 
 def _recover_sherif_update(root):
@@ -827,10 +833,6 @@ def install_sherif_candidate(root, package, envelope, previous_envelope, current
 def mark_update_healthy(root=ROOT):
     root = Path(root)
     atomic_json(root/".updates/startup-health.json",dict(version_info(root),pid=os.getpid(),state="ready"))
-    nonce = os.environ.get('SHERIF_UPDATE_HEALTH_NONCE', '')
-    if re.fullmatch(r'[a-f0-9]{32}', nonce):
-        atomic_json(checked_path(root, '.updates/sherif/health-' + nonce + '.json'),
-                    {'nonce': nonce, 'state': 'ready', 'pid': os.getpid(), 'parent_pid': os.getppid()})
     path = root / ".updates" / "transaction.json"
     journal = read_json(path)
     if journal.get("state") == "trial" and journal.get("attempted"):
@@ -1142,6 +1144,41 @@ def schedule_after_exit(root, interpreter, action, restart=False, runtime_recove
             lifecycle['worker_globals']['_SCHEDULED'] = True
         return True
 
+def schedule_sherif_after_exit(root):
+    """Schedule the signed SHERIF worker behind the existing safe-exit gate."""
+    global _SCHEDULED
+    root=Path(root).resolve()
+    stage=checked_path(root,'.updates/sherif')
+    request=read_json(stage/'request.json')
+    keys=read_json(checked_path(root,'update_public_keys.json'))
+    previous=verify_envelope(request['previous_envelope'],keys)
+    verify_envelope(request['envelope'],keys)
+    allowed=previous.get('approved_worker_host_sha256',[])
+    if not isinstance(allowed,list):raise ValueError('Invalid signed worker allowlist')
+    host=checked_path(root,'SHERIF_update_worker.exe')
+    if not host.is_file() or hashlib.sha256(host.read_bytes()).hexdigest() not in allowed:
+        raise ValueError('Signed SHERIF update worker is not provisioned')
+    with _THREAD_LOCK:
+        if _SCHEDULED:return False
+        ticket=checked_path(root,'.updates/exit-'+str(os.getpid())+'-'+os.urandom(8).hex()+'.json')
+        atomic_json(ticket,{'pid':os.getpid(),'action':'apply','clean_exit':False,'restart':True})
+        try:
+            flags=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP if os.name=='nt' else 0
+            process=subprocess.Popen([str(host),'--root',str(root),'--owner-pid',str(os.getpid()),'--exit-ticket',str(ticket)],
+                cwd=str(root),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                close_fds=True,creationflags=flags)
+        except BaseException:
+            ticket.unlink(missing_ok=True)
+            raise
+        _SCHEDULED=True
+        import builtins
+        builtins._abuzaid_update_worker_process=process
+        builtins._abuzaid_update_exit_ticket=str(ticket)
+        lifecycle=getattr(builtins,'_abuzaid_update_lifecycle',None)
+        if lifecycle and lifecycle['pid']==os.getpid():lifecycle['worker_globals']['_SCHEDULED']=True
+        return True
+
+
 def request_rollback(root=ROOT):
     root = Path(root)
     last=read_json(root/'.updates/last_good.json')
@@ -1173,7 +1210,7 @@ def wait_for_update_owner_exit(pid,root,timeout=120):
     try:
         name=ctypes.create_unicode_buffer(32768);size=wintypes.DWORD(len(name))
         if not k.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(size)):raise OSError('Cannot identify update owner')
-        if Path(name.value).resolve()!=Path(root).resolve()/'AbuZaidPOS.exe':return True
+        if Path(name.value).resolve() not in (Path(root).resolve()/'AbuZaidPOS.exe',Path(root).resolve()/'pos.exe'):return True
         result=k.WaitForSingleObject(handle,int(timeout*1000))
         if result==0:return True
         if result==258:return False
@@ -1293,14 +1330,56 @@ def status():
     return result
 
 
+def start_sherif_update_service(root=ROOT, data_root=None, interval=900):
+    """Start the optional SHERIF channel only after explicit provisioning."""
+    if os.name!='nt' or not getattr(sys,'frozen',False) or Path(sys.executable).name.casefold()!='pos.exe':
+        return False
+    root=Path(root).resolve()
+    if data_root is None:
+        from sherif_paths import data_dir
+        data_root=data_dir()
+    channel_path=Path(data_root)/'SHERIF_UPDATE_CHANNEL.json'
+    if not channel_path.is_file():channel_path=checked_path(root,'SHERIF_UPDATE_CHANNEL.json')
+    channel=read_json(channel_path)
+    if not isinstance(channel,dict) or channel.get('enabled') is not True or channel.get('provider')!='github':
+        return False
+    owner,repo=channel.get('owner'),channel.get('repository')
+    release_tag=channel.get('release_tag')
+    if not isinstance(owner,str) or not isinstance(repo,str):
+        raise ValueError('Invalid SHERIF update channel')
+    keys=read_json(checked_path(root,'update_public_keys.json'))
+    baseline=read_json(checked_path(root,'.updates/sherif/last-good-envelope.json'))
+    if not keys or not baseline:
+        _STATUS.update(state='trust_not_configured')
+        return False
+    verify_envelope(baseline,keys)
+    import builtins
+    with _THREAD_LOCK:
+        current=getattr(builtins,'_sherif_channel_thread',None)
+        if current is not None and current.is_alive():return True
+        def monitor():
+            while True:
+                try:
+                    if _SCHEDULED:return
+                    result=prepare_and_schedule_sherif_release(root,owner,repo,release_tag=release_tag)
+                    if result.get('state')=='staged':
+                        start_idle_monitor(root)
+                        return
+                except Exception as exc:
+                    _record_update_error(root,exc)
+                time.sleep(max(60,interval))
+        thread=threading.Thread(target=monitor,name='sherif-release-channel',daemon=True)
+        builtins._sherif_channel_thread=thread
+        thread.start()
+    return True
+
+
 def start_update_service(root=ROOT):
     global _STARTED, _APP_LOCK, _STATUS, _SCHEDULED, _CHECK_LOCK
     if os.name != "nt":
         return
-    # Onefile installations use the independent signed-candidate worker.
+    # SHERIF onefile updates remain disabled until its independent worker and trust are provisioned.
     if getattr(sys, "frozen", False) and Path(sys.executable).name.casefold() == "pos.exe":
-        start_sherif_update_service(root)
-        start_idle_monitor(root)
         return
     with _THREAD_LOCK:
         if _STARTED:
@@ -2178,7 +2257,12 @@ def _record_update_error(root, exc):
     except (OSError,ValueError,TimeoutError):pass
 
 
+def _is_local_sherif_pos():
+    return os.name == 'nt' and getattr(sys,'frozen',False) and Path(sys.executable).name.casefold() == 'pos.exe'
+
+
 def request_login_update_check():
+    if _is_local_sherif_pos():return False
     import builtins
     if not getattr(builtins,'_abuzaid_login_update_requested',False):
         builtins._abuzaid_login_update_requested=True
@@ -2186,6 +2270,7 @@ def request_login_update_check():
 
 
 def request_logout_update_check():
+    if _is_local_sherif_pos():return False
     import builtins
     builtins._abuzaid_login_update_requested=False
     request_update_check()
@@ -2212,6 +2297,7 @@ def restore_scheduled_status(root=ROOT):
 
 def request_update_check(root=ROOT):
     """A manual UI request uses the same serialized, signed background engine."""
+    if _is_local_sherif_pos():return start_sherif_update_service(root)
     import builtins
     running=getattr(builtins,'_abuzaid_manual_update_check',None)
     if running is not None and running.is_alive():return False

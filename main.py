@@ -14,14 +14,18 @@ import streamlit as _page_client_errors
 _page_client_errors.set_option('client.showErrorDetails','none' if isinstance(_page_client_errors.get_option('client.showErrorDetails'),str) else False)
 # Compatibility for already installed launchers: same guarded close listener.
 import os as _pos_host_os
-if _pos_host_os.name == 'nt' and (server_enabled() or (getattr(_update_sys, 'frozen', False) and _UpdatePath(_update_sys.executable).name.casefold() == 'pos.exe')):
+if _pos_host_os.name == 'nt':
     from pathlib import Path as _PosHostPath
-    from central_updater import start_close_listener as _pos_start_close_listener, read_json as _pos_read_json
     import sys as _pos_host_sys
-    _pos_host_root = _PosHostPath(_pos_host_sys.executable).resolve().parent if getattr(_pos_host_sys,'frozen',False) else _PosHostPath(__file__).resolve().parent
-    _pos_host_address = _pos_read_json(_pos_host_root/'.updates/launcher-address.json')
-    _pos_host_port = _pos_host_address.get('port',8501)
-    if type(_pos_host_port) is int and 0 < _pos_host_port < 65536:_pos_start_close_listener(_pos_host_port)
+    _pos_is_local_exe = getattr(_pos_host_sys, 'frozen', False) and _PosHostPath(_pos_host_sys.executable).name.casefold() == 'pos.exe'
+    if server_enabled() or _pos_is_local_exe:
+        from central_updater import start_close_listener as _pos_start_close_listener, start_idle_monitor as _pos_start_idle_monitor, read_json as _pos_read_json
+        _pos_host_root = _sherif_install_root
+        _pos_host_address = _pos_read_json(_pos_host_root/'.updates/launcher-address.json')
+        _pos_host_port = _pos_host_address.get('port') or _page_client_errors.get_option('server.port')
+        if type(_pos_host_port) is int and 0 < _pos_host_port < 65536:
+            _pos_start_close_listener(_pos_host_port)
+            if _pos_is_local_exe: _pos_start_idle_monitor(_pos_host_root)
 from central_updater import maintenance_gate
 maintenance_gate()
 from branch_auth import start_device_registration_monitor
@@ -66,8 +70,7 @@ def initialize_app_database():
 
 
 initialize_app_database()
-if server_enabled() or (getattr(_update_sys, 'frozen', False) and _UpdatePath(_update_sys.executable).name.casefold() == 'pos.exe'):
-    mark_update_healthy()
+if server_enabled() or _pos_is_local_exe: mark_update_healthy(_sherif_install_root)
 # Local-first: do not contact the central server during application startup.
 # Remote initialization/synchronization is performed only after a login attempt.
 
@@ -254,7 +257,7 @@ st.markdown(
     [data-testid="stSidebar"] .stButton > button:hover {{
         background: {appearance['button_color']} !important;
     }}
-    /* SHERIF cashier palette: burgundy main buttons; sidebar unchanged. */
+    /* Abu Zaid cashier palette: burgundy main buttons; sidebar unchanged. */
     [data-testid="stMain"] div.stButton > button,
     [data-testid="stAppViewContainer"] section.main div.stButton > button {{
         background: #990b12 !important;
@@ -405,7 +408,7 @@ def _setup_error_message(exc):
 
 def _cancel_workstation_setup():
     from central_updater import request_program_exit
-    try:request_program_exit()
+    try:request_program_exit(_sherif_install_root)
     except ValueError as exc:
         st.error(str(exc));return
     from branch_auth import clear_online_credentials
@@ -942,7 +945,7 @@ def check_user_permission(menu_name):
     if role == "Cashier": return menu_name in ("🛒 نقطة البيع (POS)","🤖 المساعد الذكي AI")
     return False
 
-# --- بوابة الدخول: تصميم SHERIF لنسخة Windows (بدون تغيير المصادقة) ---
+# --- بوابة الدخول: تصميم أبو زيد لنسخة Windows (بدون تغيير المصادقة) ---
 # A fresh or partially prepared device always owns an online-only setup login.
 if not _workstation_info():
     if not server_enabled():
@@ -957,7 +960,7 @@ if not _workstation_info():
     st.stop()
 
 if not st.session_state["logged_in"]:
-    st.markdown('<div dir="ltr" style="text-align:center;font-family:Arial,sans-serif;font-size:16px;font-weight:600;line-height:1.6;padding:6px 14px;margin:4px auto 10px;width:fit-content;max-width:95%;color:#f8fafc;background:rgba(15,23,42,.82);border-radius:8px">Developed by Eng. Sherif Farouk | 0931050639</div>', unsafe_allow_html=True)
+    st.markdown('<style>[data-testid="stForm"] {max-width:400px; margin-inline:auto; box-sizing:border-box;}</style>', unsafe_allow_html=True)
     import base64
     import sys
     _login_resources = [Path(__file__).resolve().parent]
@@ -965,7 +968,7 @@ if not st.session_state["logged_in"]:
         _login_resources.append(Path(sys._MEIPASS))
     _login_image = next((root / 'login_background.jpg' for root in _login_resources
                          if (root / 'login_background.jpg').is_file()), None)
-    if _login_image is not None:
+    if _login_image is not None and not appearance.get("login_bg_data"):
         _login_image_b64 = base64.b64encode(_login_image.read_bytes()).decode("ascii")
         st.markdown(f"""
         <style>
@@ -1120,6 +1123,7 @@ if not st.session_state["logged_in"]:
 
     from release_info import login_footer
     login_footer(Path(__file__).resolve().parent, 'windows')
+    st.markdown('<div dir="ltr" style="position:fixed;bottom:4px;left:0;width:100%;text-align:center;font-family:Arial,sans-serif;font-size:12px;font-weight:600;color:#ffffff;background:#172033;line-height:22px;z-index:25;pointer-events:none">Developed by Eng. Sherif Farouk | 0931050639</div><style>div[style*="position:fixed;bottom:10px;left:0;width:100%"] {bottom:30px !important;}</style>', unsafe_allow_html=True)
 
     with st.form("login_form", enter_to_submit=True):
         u_name = st.text_input("اسم المستخدم", placeholder="اسم المستخدم", label_visibility="collapsed")
@@ -1434,7 +1438,7 @@ from central_updater import request_login_update_check
 if st.session_state.get('logged_in'):request_login_update_check()
 if os.name == 'nt' and st.sidebar.button("إغلاق البرنامج", key="pos_exit_program", width="stretch"):
     from central_updater import request_program_exit
-    try:request_program_exit()
+    try:request_program_exit(_sherif_install_root)
     except ValueError as exc:st.error(str(exc))
     else:
         st.info("جارٍ إنهاء جلسة البرنامج بأمان.")
