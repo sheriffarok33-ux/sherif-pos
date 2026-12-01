@@ -7,6 +7,9 @@
 #ifndef AppVersion
   #error AppVersion is required
 #endif
+#ifndef AppVersionFile
+  #error AppVersionFile is required
+#endif
 #ifndef WorkerExe
   #error WorkerExe is required
 #endif
@@ -42,6 +45,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Uninstallable={#Uninstallable}
 CreateUninstallRegKey={#Uninstallable}
 [Files]
+Source: "{#AppVersionFile}"; DestDir: "{app}"; DestName: "APP_VERSION.json"; Flags: ignoreversion
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "pos.exe"; Flags: ignoreversion
 Source: "{#WorkerExe}"; DestDir: "{app}"; DestName: "SHERIF_update_worker.exe"; Flags: ignoreversion
 Source: "{#PublicKeys}"; DestDir: "{app}"; DestName: "update_public_keys.json"; Flags: ignoreversion uninsneveruninstall
@@ -52,3 +56,5 @@ Source: "{#AutomaticPolicy}"; DestDir: "{app}\.updates"; DestName: "automatic.js
 Name: "{group}\SHERIF"; Filename: "{app}\pos.exe"
 Name: "{autodesktop}\SHERIF"; Filename: "{app}\pos.exe"
 [Code]
+
+
