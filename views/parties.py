@@ -160,7 +160,7 @@ def _ensure_treasury_schema(conn):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
-    # SHERIF يعمل بخزينة مركزية واحدة فقط في المخزن الرئيسي.
+    # أبو زيد يعمل بخزينة مركزية واحدة فقط في المخزن الرئيسي.
     # لا نحذف خزائن الفروع القديمة حفاظاً على التاريخ، بل نعطلها من الاستخدام الجديد.
     row = conn.execute("SELECT id FROM treasuries WHERE treasury_type='company' ORDER BY id LIMIT 1").fetchone()
     if row:
@@ -201,7 +201,6 @@ def show_page():
         st.stop()
 
     st.header("👥 جهات التعامل والحسابات")
-    st.info("الجهة الواحدة يمكن أن تبيع لنا وتشتري منا؛ ويظهر صافي حسابها تلقائياً كدائن أو مدين.")
 
     if "parties_mode" not in st.session_state:
         st.session_state["parties_mode"] = "accounts"
@@ -429,7 +428,7 @@ def show_page():
 
         elif mode == "treasuries":
             st.subheader("🏦 الخزينة الرئيسية")
-            st.caption("خزينة مركزية واحدة بالمخزن الرئيسي. حركات الفروع تُرحّل إليها مع الاحتفاظ باسم الفرع وطريقة الدفع كمصدر للحركة.")
+            st.caption("الخزينة المركزية")
             treasuries=_treasury_options(conn)
             if not treasuries:
                 st.warning("تعذر تهيئة الخزينة الرئيسية.")

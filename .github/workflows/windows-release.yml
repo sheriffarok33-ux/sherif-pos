@@ -1,0 +1,194 @@
+name: SHERIF Windows automatic release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.py'
+      - 'views/**'
+      - 'tools/**'
+      - 'ui_assets/**'
+      - 'APP_VERSION.json'
+      - 'update_public_keys.json'
+      - '.github/workflows/windows-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sherif-windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip windows release]') }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout official source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up packaged Python runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Install Windows build and signing dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install altair==6.3.0 bcrypt==5.0.0 certifi==2026.11.20 cryptography==50.0.2 Cython==3.3.2 numpy==2.5.5 num2words==0.5.14 openpyxl==3.1.5 pandas==3.1.1 pillow==13.0.0 pyarrow==26.0.1 pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10 psycopg2-binary==2.9.13 pywebview==6.2.1 python-barcode==0.16.1 qrcode==8.2 reportlab==5.1.2 requests==2.34.2 streamlit==1.67.0 ziglang==0.17.1
+
+      - name: Validate latest signed release and calculate next version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force build/prior | Out-Null
+          gh release download --repo sheriffarok33-ux/sherif-pos --pattern sherif-windows-envelope.json --dir build/prior
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the latest official signed release envelope.' }
+          @'
+          import json, re, sys
+          from pathlib import Path
+          import central_updater
+          current_path, envelope_path, allowlist_path = map(Path, sys.argv[1:])
+          current = json.loads(current_path.read_text(encoding='utf-8-sig'))
+          keys = json.loads(Path('update_public_keys.json').read_text(encoding='utf-8-sig'))
+          envelope = json.loads(envelope_path.read_text(encoding='utf-8-sig'))
+          previous = central_updater.verify_envelope(envelope, keys)
+          if previous.get('component') != 'windows' or type(previous.get('release_seq')) is not int:
+              raise SystemExit('Latest release is not a valid Windows release.')
+          approved = previous.get('approved_worker_host_sha256')
+          if not isinstance(approved, list) or not approved or any(not re.fullmatch(r'[a-f0-9]{64}', x) for x in approved):
+              raise SystemExit('Latest signed release has no valid updater-worker trust list.')
+          app_seq = current.get('release_seq', 0)
+          if type(app_seq) is not int or app_seq < 1:
+              raise SystemExit('APP_VERSION.json has an invalid release sequence.')
+          match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', current.get('version', ''))
+          previous_version = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', previous.get('version', ''))
+          if not match or not previous_version:
+              raise SystemExit('Release version metadata is invalid.')
+          current_tuple = tuple(map(int, match.groups()))
+          previous_tuple = tuple(map(int, previous_version.groups()))
+          if app_seq > previous['release_seq']:
+              seq, version = app_seq, '.'.join(map(str, current_tuple))
+          else:
+              seq = max(app_seq, previous['release_seq']) + 1
+              base = max(current_tuple, previous_tuple)
+              version = f'{base[0]}.{base[1]}.{base[2] + 1}'
+          epoch = 2 if seq >= 49 else 1
+          update_number = seq - 49 + 1 if seq >= 49 else seq
+          current.update(component='windows', numbering_epoch=epoch, release_seq=seq,
+                         update_number=update_number, version=version)
+          current_path.write_text(json.dumps(current, separators=(',', ':')), encoding='utf-8')
+          allowlist_path.write_text(json.dumps(sorted(set(approved))), encoding='utf-8')
+          print(f'version={version}')
+          print(f'release_seq={seq}')
+          '@ | python - APP_VERSION.json build/prior/sherif-windows-envelope.json build/prior/approved-worker-hashes.json
+          if ($LASTEXITCODE -ne 0) { throw 'Signed release validation or version calculation failed.' }
+          $values = Get-Content build/prior/approved-worker-hashes.json -Raw | ConvertFrom-Json
+          $meta = Get-Content APP_VERSION.json -Raw | ConvertFrom-Json
+          "SHERIF_VERSION=$($meta.version)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "SHERIF_RELEASE_SEQ=$($meta.release_seq)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build pos.exe from the current onefile source
+        shell: pwsh
+        run: |
+          $env:SHERIF_BUILD_STAGE = Join-Path $PWD 'build/app_stage'
+          $env:SHERIF_BUILD_DIST = Join-Path $PWD 'build/pos_dist'
+          python tools/build_onefile.py
+          if ($LASTEXITCODE -ne 0) { throw 'SHERIF pos.exe build failed.' }
+
+      - name: Build isolated update worker
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/worker_dist,build/worker_work,build/worker_spec | Out-Null
+          python -m PyInstaller --noconfirm --onefile --noconsole --name sherif_update_worker `
+            --distpath build/worker_dist --workpath build/worker_work --specpath build/worker_spec `
+            tools/sherif_update_worker.py
+          if ($LASTEXITCODE -ne 0) { throw 'SHERIF updater worker build failed.' }
+
+      - name: Check packaged files
+        shell: pwsh
+        run: |
+          python tools/check_distribution.py build/pos_dist
+          if ($LASTEXITCODE -ne 0) { throw 'Distribution check failed for pos.exe.' }
+          python tools/check_distribution.py build/worker_dist
+          if ($LASTEXITCODE -ne 0) { throw 'Distribution check failed for update worker.' }
+          if (-not (Test-Path build/pos_dist/pos.exe)) { throw 'pos.exe missing.' }
+          if (-not (Test-Path build/worker_dist/sherif_update_worker.exe)) { throw 'Update worker EXE missing.' }
+
+      - name: Provision signing key in runner temporary storage
+        shell: pwsh
+        env:
+          SHERIF_SIGNING_KEY: ${{ secrets.SHERIF_SIGNING_KEY }}
+          SHERIF_SIGNING_KEY_PATH: ${{ runner.temp }}\sherif-signing-key.pem
+        run: |
+          @'
+          import base64, os
+          from pathlib import Path
+          raw = os.environ['SHERIF_SIGNING_KEY'].encode('utf-8')
+          if not raw.startswith(b'-----BEGIN'):
+              raw = base64.b64decode(raw, validate=True)
+          if not raw.startswith(b'-----BEGIN'):
+              raise SystemExit('SHERIF_SIGNING_KEY must contain a PEM private key or base64 PEM.')
+          Path(os.environ['SHERIF_SIGNING_KEY_PATH']).write_bytes(raw)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Signing key is missing or invalid.' }
+
+      - name: Verify signing key matches the installed trust anchor
+        shell: pwsh
+        env:
+          SHERIF_SIGNING_KEY_PATH: ${{ runner.temp }}\sherif-signing-key.pem
+          SHERIF_SIGNING_KEY_ID: sherif-official-2026-v1
+        run: |
+          @'
+          import json, os
+          from pathlib import Path
+          from cryptography.hazmat.primitives import serialization
+          private = serialization.load_pem_private_key(Path(os.environ['SHERIF_SIGNING_KEY_PATH']).read_bytes(), password=None)
+          trusted = json.loads(Path('update_public_keys.json').read_text(encoding='utf-8-sig'))[os.environ['SHERIF_SIGNING_KEY_ID']]
+          actual = private.public_key().public_numbers()
+          if actual.n != int(trusted['n'], 16) or actual.e != trusted['e']:
+              raise SystemExit('SHERIF_SIGNING_KEY does not match the provisioned public trust anchor.')
+          if not 3072 <= private.key_size <= 8192 or actual.e != 65537:
+              raise SystemExit('Unsupported signing key parameters.')
+          print('Signing key matches the pinned SHERIF public key.')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Signing trust-anchor validation failed.' }
+
+      - name: Create signed Windows update assets
+        shell: pwsh
+        env:
+          SHERIF_SIGNING_KEY_PATH: ${{ runner.temp }}\sherif-signing-key.pem
+        run: |
+          $hashes = Get-Content build/prior/approved-worker-hashes.json -Raw | ConvertFrom-Json
+          $arguments = @('--exe','build/pos_dist/pos.exe','--worker','build/worker_dist/sherif_update_worker.exe',
+                         '--key',$env:SHERIF_SIGNING_KEY_PATH,'--key-id','sherif-official-2026-v1',
+                         '--seq',$env:SHERIF_RELEASE_SEQ,'--version',$env:SHERIF_VERSION,
+                         '--output','build/release','--python-runtime','3.13')
+          New-Item -ItemType Directory -Force build/release | Out-Null
+          foreach ($hash in $hashes) { $arguments += @('--approved-worker-sha256',$hash) }
+          python tools/sign_sherif_release.py @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Signed release asset generation failed.' }
+
+      - name: Publish official Windows update release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:SHERIF_VERSION"
+          gh release create $tag build/release/sherif-windows-envelope.json build/release/sherif-windows.zip `
+            --repo sheriffarok33-ux/sherif-pos --target $env:GITHUB_SHA --title "SHERIF POS $env:SHERIF_VERSION" `
+            --notes "Official signed SHERIF Windows automatic update. Release sequence $env:SHERIF_RELEASE_SEQ." --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the official Windows update release failed.' }
+
+      - name: Remove signing key from runner
+        if: always()
+        shell: pwsh
+        env:
+          SHERIF_SIGNING_KEY_PATH: ${{ runner.temp }}\sherif-signing-key.pem
+        run: Remove-Item -LiteralPath $env:SHERIF_SIGNING_KEY_PATH -Force -ErrorAction SilentlyContinue

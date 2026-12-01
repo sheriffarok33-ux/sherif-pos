@@ -25,7 +25,7 @@ def _css():
 
 def _unlock():
     st.subheader('🔒 العودة للعمل')
-    st.caption('لأمان المبيعات، لازم نفس الكاشير يدخل كلمة مروره قبل الرجوع.')
+    st.caption('أدخل كلمة مرور الكاشير للمتابعة.')
     with st.form('break_unlock_form', clear_on_submit=True):
         password = st.text_input('كلمة مرور الكاشير', type='password')
         submit = st.form_submit_button('🔓 فتح شاشة الكاشير', use_container_width=True)
@@ -88,7 +88,6 @@ def _memory():
 
 def _sudoku():
     st.subheader('🔢 سودوكو مصغّرة — 4 × 4')
-    st.caption('املأ الأرقام من 1 إلى 4 بحيث لا يتكرر رقم في الصف أو العمود أو المربع 2×2.')
     puzzles = [
         ([[1,0,0,4],[0,4,1,0],[2,0,4,0],[0,3,0,1]], [[1,2,3,4],[3,4,1,2],[2,1,4,3],[4,3,2,1]]),
         ([[0,2,0,4],[3,0,1,0],[0,1,0,3],[4,0,2,0]], [[1,2,3,4],[3,4,1,2],[2,1,4,3],[4,3,2,1]]),
@@ -131,7 +130,6 @@ def _words():
     letters = list(answer)
     rng.shuffle(letters)
     st.info('الحروف: ' + '  |  '.join(letters))
-    st.caption('تلميح: ' + hint)
     with st.form('break_word_form', clear_on_submit=True):
         guess = st.text_input('اكتب الكلمة الصحيحة')
         submit = st.form_submit_button('تحقق')
@@ -186,7 +184,6 @@ def _quran_full():
     data,error=_load_quran()
     if error:
         st.warning(error)
-        st.caption('إلى أن تضيف المصحف الكامل، يمكنك قراءة السور الأربع الموجودة في النسخة السابقة.')
         surah=st.selectbox('اختر السورة', list(SURAHS), key='break_short_surah')
         st.markdown('<div style="direction:rtl;text-align:center;font-size:24px;line-height:2.5;color:#f4d6a1;background:#241710;padding:24px;border-radius:18px">'+html.escape(SURAHS[surah])+'</div>', unsafe_allow_html=True)
         return
@@ -203,8 +200,6 @@ def _quran_full():
         audio_path=audio_dir/(f'{chosen[0]:03d}'+suffix)
         if audio_path.is_file():
             st.audio(str(audio_path));break
-    else:
-        st.caption('للاستماع بدون إنترنت، ضع ملف التلاوة باسم رقم السورة، مثل 001.mp3، داخل cashier_break_assets/audio.')
 
 def _chess_initial():
     return [list('rnbqkbnr'),list('pppppppp'),list('........'),list('........'),list('........'),list('........'),list('PPPPPPPP'),list('RNBQKBNR')]
@@ -308,7 +303,6 @@ def _chess_legal(b,side,r,c,ep=None,rights=None):
 
 def _chess():
     st.subheader('♟️ شطرنج — لاعبان على نفس الجهاز')
-    st.caption('شطرنج محلي دون إنترنت: الشاه وكش مات والتبييت والأخذ بالتجاوز وترقية البيدق إلى وزير.')
     b=st.session_state.setdefault('break_chess_board',_chess_initial())
     side=st.session_state.setdefault('break_chess_side','w')
     rights=st.session_state.setdefault('break_chess_rights',set('KQkq'))
@@ -362,7 +356,7 @@ def show():
         st.error('هذه الاستراحة متاحة للكاشير فقط.')
         st.stop()
     _css()
-    st.markdown('<div class="break-head"><h1>☕ استراحة شريف</h1><p>وقت راحة لطيف — شاشة البيع مؤمّنة</p><small>لا يتم إغلاق الوردية أو حذف السلة</small></div>',unsafe_allow_html=True)
+    st.markdown('<div class="break-head"><h1>☕ استراحة أبو زيد</h1><p>وقت راحة لطيف — شاشة البيع مؤمّنة</p><small>لا يتم إغلاق الوردية أو حذف السلة</small></div>',unsafe_allow_html=True)
     st.write('')
     if st.button('🔐 العودة للكاشير — إدخال كلمة المرور', key='break_back_top', use_container_width=True):
         st.session_state['break_show_unlock'] = True
@@ -374,7 +368,6 @@ def show():
     with tab1:
         _quran_full()
         st.info('أذكار قصيرة: سُبْحَانَ اللَّهِ — الْحَمْدُ لِلَّهِ — اللَّهُ أَكْبَرُ — أَسْتَغْفِرُ اللَّهَ')
-        st.caption('المصحف الكامل والتلاوات يُقرآن من ملفات محلية بعد توفيرها والتحقق من مصدرها.')
     with tab2:
         game=st.radio('اختر اللعبة',['إكس أو','تحدي الذاكرة','سودوكو','ترتيب الكلمات','الشطرنج'],horizontal=True)
         if game=='إكس أو': _ttt()

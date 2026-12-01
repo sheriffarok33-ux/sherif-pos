@@ -625,7 +625,7 @@ def show_negative_sale_alerts():
                     "رقم الفاتورة": x.get("invoice_display",x["invoice_id"]),
                     **{k: v for k, v in x.items() if k not in {"invoice_id", "item_id", "branch_id", "invoice_display"}}
                 } for x in alerts], use_container_width=True, hide_index=True)
-                st.caption("مراجعة البيع لا تعدّل المخزون. أضف الفائض بعد الجرد من شاشة تسويات المخزون وبالصلاحيات الحالية.")
+                st.caption("مراجعة البيع لا تعدّل المخزون.")
                 if pending:
                     choices = {f"فاتورة {x.get('invoice_display',x['invoice_id'])} — {x['الصنف']} — {x['الفرع']} ({i+1})": x for i,x in enumerate(pending)}
                     chosen = st.selectbox("اختر بند البيع الاستثنائي للمراجعة", list(choices), key="exception_review_choice")
@@ -655,7 +655,7 @@ def show_negative_sale_alerts():
                         ref = refs[st.selectbox("اختر عملية البيع", list(refs), key="linked_surplus_invoice")]
                         amount = st.number_input("الفائض الفعلي بعد الجرد (كجم)", min_value=0.01,
                                                  value=0.5, step=0.25, format="%.2f", key="linked_surplus_amount")
-                        st.caption("الكمية المدخلة هي الفائض الفعلي المعتمد، وليست العجز المحسوب تلقائيًا.")
+                        st.caption("أدخل الفائض الفعلي.")
                         if st.button("اعتماد تسوية الفائض المرتبطة", key="linked_surplus_confirm"):
                             from views.adjustments import secure_action_dialog, execute_add_surplus
                             secure_action_dialog(

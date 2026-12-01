@@ -69,7 +69,6 @@ def show_page():
                 continue
         movements.sort(key=lambda x:str(x.get('التاريخ') or ''),reverse=True)
         st.dataframe(movements,use_container_width=True,hide_index=True)
-        st.caption('تظهر الحركات المسجلة في التسويات والمبيعات المحفوظة بتفاصيل الأصناف. بقية أنواع الحركات تتطلب مصادرها التفصيلية.')
     except Exception as exc:
         show_operation_error(exc, announce=True, context='views/item_inquiry.py:72')
     finally:

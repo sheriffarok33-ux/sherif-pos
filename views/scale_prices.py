@@ -20,7 +20,7 @@ def import_prices(conn,actor_id,branch_ids,rows):
     branch_ids=list(dict.fromkeys(int(x) for x in branch_ids))
     if not branch_ids or any(not can_access_branch(dict(actor),b) for b in branch_ids):raise PermissionError('الفرع خارج نطاق صلاحيات الحساب')
     raw=getattr(conn,'_conn',conn)
-    if isinstance(raw,sqlite3.Connection):raise PermissionError('يُحدّث سعر الميزان عبر السيرفر المركزي فقط')
+    lock_clause='' if isinstance(raw,sqlite3.Connection) else ' FOR UPDATE'
     values={};errors=[];skipped=0
     for index,row in enumerate(rows,2):
         try:
@@ -34,7 +34,7 @@ def import_prices(conn,actor_id,branch_ids,rows):
     plans=[]
     for code,price in values.items():
         for branch in branch_ids:
-            matches=conn.execute('SELECT id,unit_type,unit FROM items WHERE branch_id=? AND item_code=? FOR UPDATE',(branch,code)).fetchall()
+            matches=conn.execute('SELECT id,unit_type,unit FROM items WHERE branch_id=? AND item_code=?'+lock_clause,(branch,code)).fetchall()
             if len(matches)!=1:errors.append(f'الفرع {branch}، الصنف {code}: المعرف مفقود أو مكرر؛ لا ينشأ صنف جديد');continue
             item=matches[0]
             if not is_kg(item):errors.append(f'الفرع {branch}، الصنف {code}: سعر الميزان للأصناف بالكيلو فقط');continue

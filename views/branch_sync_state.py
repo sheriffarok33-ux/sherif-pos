@@ -74,5 +74,4 @@ def display_receipt_summary(data,branch_ids):
             'هوية الجهاز المصدر':row.get('source_device_id') or 'غير متوفر' if row else '—',
             'أعلى رقم تسلسلي محفوظ':row.get('highest_issued_serial') or 'لا يوجد بالنمط الموحد' if row else '—'})
     st.subheader('آخر فاتورة وصلت من كل فرع وحُفظت على السيرفر')
-    st.caption('المرجع إيصال حفظ الفاتورة الفعلي، وليس رقم الفاتورة القادمة أو نجاح طلب المزامنة. أعلى الرقم التسلسلي بالنمط الموحد قد يختلف عن آخر فاتورة وصلت. رقم الجهاز المعروض تسجيله الحالي إن بقي مرتبطًا بالفرع؛ هوية المصدر الأصلية محفوظة.')
     st.dataframe(rows,hide_index=True,width='stretch')

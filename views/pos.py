@@ -2977,10 +2977,11 @@ def show_page():
                     try:
                         central_z = get_central_shift_summary(report_b_id, z_day.isoformat())
                         st.session_state['central_z_result'] = central_z
-                    except Exception as exc:
+                    except Exception:
+                        import logging
+                        logging.getLogger(__name__).exception('Failed to load central Z summary')
                         st.session_state.pop('central_z_result', None)
                         st.warning("تعذر جلب الإجمالي المركزي. تقرير الجهاز المحلي متاح بدون إنترنت.")
-                        st.caption(str(exc))
                 central_z = get_cached_central_shift_summary(report_b_id, z_day.isoformat())
                 if central_z and central_z.get('branch_id') == report_b_id and central_z.get('shift_date') == z_day.isoformat():
                     st.metric("آخر إجمالي مؤكد لمبيعات الفرع", f"{central_z['net_sales']:,.2f} د.ل")
@@ -2988,7 +2989,6 @@ def show_page():
                     st.caption(f"عدد الورديات المغلقة: {central_z['shift_count']} | فواتير Z على السيرفر: {central_z['invoice_count']} | إجمالي الفواتير: {central_z['invoices_total']:,.2f} د.ل")
                     if abs(central_z['net_sales'] - central_z['invoices_total']) > 0.01:
                         st.warning("تنبيه: إجمالي الإغلاق لا يطابق مجموع فواتير Z على السيرفر. يلزم تسوية قبل اعتماد التقرير المالي.")
-                st.caption("تقرير Z المحلي يخص هذا الجهاز؛ الإجمالي أعلاه يخص الفرع كله ولا ينقل فواتير أو يخصم مخزونًا.")
 
                 report_action = ui_field(st.selectbox, "pos:2503", 
                     "اختر التقرير أو العملية:",
@@ -3469,7 +3469,7 @@ def show_page():
                 if _history_row:
                     _history=json.loads(_history_row[0])
                     with st.expander('فواتير الجهاز السابق المؤكدة قبل الاستبدال'):
-                        st.caption('سجل مركزي محفوظ للقراءة، لا يُعاد إرساله كمبيعات الجهاز البديل. آخر100 فاتورة؛ التاريخ الكامل محفوظ على السيرفر.')
+                        st.caption('سجل مركزي للقراءة.')
                         st.dataframe([{'رقم الفاتورة':i['invoice_number'],'التاريخ':i['created_at'],'الجهاز الأصلي':i['source_device_id'],'الإجمالي':i['total_amount'],'الوردية المسجلة':i['shift_status']} for i in _history['invoices']],hide_index=True,width='stretch')
 
 
@@ -3672,7 +3672,6 @@ def show_page():
                             c1.metric("إجمالي الإغلاقات المركزي", f"{_central['net_sales']:,.2f} د.ل")
                             c2.metric("إجمالي فواتير Z المركزي", f"{_central['invoices_total']:,.2f} د.ل")
                             c3.metric("عدد فواتير Z المركزية", _central["invoice_count"])
-                            st.caption("التقرير أدناه خاص بالجهاز المحلي فقط؛ الإجمالي المركزي معروض أعلاه ولا يعيد ترحيل المبيعات أو المخزون.")
                             if abs(_central['net_sales'] - _central['invoices_total']) > 0.01:
                                 st.warning("هناك فرق بين إجمالي الإغلاقات وإجمالي فواتير Z على السيرفر؛ يلزم مراجعة التسوية قبل اعتماد الإجمالي.")
 

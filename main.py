@@ -448,7 +448,6 @@ def _workstation_setup():
                              local_device_info, authenticate_setup_admin, setup_admin_user,
                              clear_online_credentials, enroll_local_identity)
     st.subheader('🖥️ تجهيز الجهاز')
-    st.caption('سجّل دخول الإدارة عبر الإنترنت. التسجيل الجديد للسوبر أدمن؛ الاستبدال متاح أيضًا لـ Admin والمدير العام.')
     # Recovery controls render before any network request and remain available on every failure.
     if st.button('إلغاء التجهيز والخروج من البرنامج', key='setup_cancel'):
         _cancel_workstation_setup()
@@ -485,7 +484,6 @@ def _workstation_setup():
     from offline_store import get_device_id
     from branch_auth import admin_device_registry,acknowledge_pending_device_change
     identity=get_device_id()
-    st.caption('الهوية الداخلية لهذا الجهاز — لا تتغير عند إعادة المحاولة')
     st.code(identity,language=None)
     try:
         registry=admin_device_registry()
@@ -1268,7 +1266,6 @@ from offline_store import API_TOKEN as _current_api_token
 if server_enabled() and not _current_api_token and st.session_state.get("role") == "Super_Admin":
     st.session_state['connection_mode'] = 'offline'
     with st.sidebar.expander('🔐 استعادة اتصال المزامنة', expanded=True):
-        st.caption('الدخول المحلي متاح. يلزم دخول أونلاين لاستعادة تنزيل البيانات والمزامنة.')
         with st.form('sync_reauthentication', clear_on_submit=True):
             st.caption('المستخدم الحالي: ' + str(st.session_state['username']))
             _sync_password = st.text_input('كلمة المرور لاستعادة المزامنة', type='password')

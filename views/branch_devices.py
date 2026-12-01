@@ -38,7 +38,6 @@ def show_page():
         historical=registry.get('historical_devices',[])
         if historical:
             with st.expander('السجل التاريخي للأجهزة — محررة لإعادة الاستخدام'):
-                st.caption('السجلات المالية محفوظة؛ هذه الأجهزة لا تحجز أرقامًا ولا تنتظر تحديثات.')
                 st.dataframe([{'الهوية':d['device_id'],'الفرع السابق':d['branch_id'],
                     'الرقم السابق':d['device_number'],'الحالة':'محرر لإعادة الاستخدام'} for d in historical],hide_index=True,width='stretch')
         if any(d.get('registration_state')=='unregistered' for d in devices):
@@ -61,10 +60,8 @@ def show_page():
         st.caption(f'عدد أجهزة الفرع: {len(scoped)} — النشطة: {active_count} — غير النشطة: {len(scoped)-active_count}')
         pending={r['device_id']:r for r in changes if r['status'] in ('pending','awaiting_local_confirmation')}
         states={'pending':'بانتظار اعتماد الجهاز','awaiting_local_confirmation':'بانتظار إيصال التطبيق المحلي','failed':'فشل'}
-        st.caption('أرقام الأجهزة تبدأ من1 لكل فرع، وعدد الأجهزة غير محدود. الهوية الداخلية ثابتة.')
         if _validated_role() in ('Super_Admin','Manager'):
             with st.expander('إضافة جهاز جديد'):
-                st.caption('أدخل Device ID الظاهر في تجهيز جهاز Windows نفسه؛ لا تُنشئ أو تنسخ هوية جهاز آخر. يُحجز الرقم ثم يستكمل Super Admin التجهيز على ذلك الجهاز.')
                 with st.form('device_admin_add_'+str(branch)):
                     new_id=st.text_input('Device ID للجهاز الجديد',max_chars=36)
                     new_name=st.text_input('اسم الجهاز الجديد',max_chars=80)
@@ -75,7 +72,7 @@ def show_page():
                     if not confirmed_add:st.error('أكد هوية الجهاز الجديد أولًا')
                     else:
                         result=add(new_id.strip(),branch,new_number,new_name.strip());st.session_state['_device_registry_notice']=result['message'];st.rerun()
-        st.caption('السجلات غير النشطة تاريخية؛ لا تحجز الرقم ولا تعني وجود جهاز نشط مكرر. لا تُحذف الفواتير عند إلغاء التسجيل.')
+        st.caption('تبقى الفواتير محفوظة عند إلغاء تسجيل الجهاز.')
         if not scoped:st.info('لا توجد أجهزة مسجلة لهذا الفرع')
         else:
             st.dataframe([{'رقم الجهاز':d['device_number'],'اسم الجهاز':d.get('device_name') or 'غير مسمى','المعرّف':d['device_id'],'الحالة':('نشط' if d.get('credential_ready',True) else 'بانتظار التجهيز المحلي') if d['is_active'] else 'ملغى / تاريخي','آخر اتصال':d.get('last_seen_at') or 'غير متوفر','فواتير مؤكدة':d.get('confirmed_invoice_count',0),'فواتير لم تُسوّ':d.get('unsettled_confirmed_invoices',0),'فواتير معلقة بآخر اتصال':d.get('pending_invoices') if d.get('last_seen_at') else 'غير معروف','عمليات معلقة بآخر اتصال':d.get('pending_operations') if d.get('last_seen_at') else 'غير معروف','التعديل':states.get(pending.get(d['device_id'],{}).get('status'),'لا يوجد تعديل معلق')} for d in scoped],hide_index=True,use_container_width=True)
@@ -86,7 +83,6 @@ def show_page():
             if _validated_role()!='Admin':render_device_invoices(device,actor,conn)
             if not device['is_active'] and device.get('registration_state')!='unregistered' and _validated_role() in ('Super_Admin','Manager'):
                 st.subheader('حذف تسجيل الجهاز القديم')
-                st.caption('يحذف تسجيله من قائمة أجهزة الفرع ويبطل اعتماده القديم، ثم يسمح بإضافة نفس المعرّف لفرع آخر. تبقى الفواتير والمبيعات والسجلات التاريخية محفوظة.')
                 with st.form('unregister_old_'+chosen):
                     remove_id=st.text_input('اكتب Device ID كاملًا لتأكيد حذف التسجيل')
                     remove_confirm=st.checkbox('أؤكد حذف تسجيل هذا الجهاز القديم فقط مع حفظ تاريخه')
@@ -110,11 +106,11 @@ def show_page():
                     if not approved:st.error('يلزم تأكيد الهوية وطلب التعديل')
                     else:
                         result=save(chosen,bid,number,name.strip());st.session_state['_device_registry_notice']=result['message'];st.rerun()
-            else:st.info('لا يُعاد تفعيل جهاز غير نشط أو تغيير هويته من هذه الشاشة تلقائيًا')
+            else:st.info('الجهاز غير النشط يحتاج اعتمادًا إداريًا.')
 
             if device['is_active'] and _validated_role() in ('Super_Admin','Manager'):
                 st.subheader('إلغاء التسجيل أو إعادة التهيئة')
-                st.info('إلغاء التسجيل يتيح الرقم لبديل بعد تأمين عمليات الجهاز ووصول إيصال التطبيق. الجهاز غير المتصل يبقى بانتظار الاتصال واعتماد Super Admin من تجهيز الجهاز. إعادة التهيئة تعيد تنزيل بيانات الفرع لنفس الهوية والرقم، مع حفظ السجل السابق.')
+                st.info('يلزم استلام إيصال التطبيق قبل اعتماد الجهاز البديل.')
                 for action,title in [('retire','إلغاء تسجيل الجهاز'),('reinitialize','إعادة تهيئة الجهاز')]:
                     with st.form('device_lifecycle_'+action+'_'+chosen):
                         st.markdown('**'+title+'**')
@@ -131,7 +127,6 @@ def show_page():
             active=list(scoped)
             if active:
                 st.subheader('استبدال الجهاز أو إعادة تسجيله بعد الصيانة')
-                st.caption('Device ID هو هوية برمجية محفوظة محليًا، وليس رقم الهارد. إذا بقيت ملفات العمل، استخدم نفس الهوية وإعادة التهيئة. بعد تغيير الهارد أو Windows تظهر هوية جديدة: أدخلها هنا لتفويضها مع حفظ السجل السابق. عند غياب إثبات تأمين بيانات الجهاز القديم يبقى الطلب معلقًا.')
                 with st.form('device_replacement_request'):
                     purpose=st.radio('نوع التفويض',['استبدال جهاز بجهاز آخر','إعادة التسجيل بعد صيانة الكمبيوتر أو تغيير الهارد / Windows'])
                     old_id=st.selectbox('الجهاز السابق',[d['device_id'] for d in active],format_func=lambda value:next(str(d['device_number'])+' — '+d['device_id'] for d in active if d['device_id']==value))
@@ -169,7 +164,7 @@ def show_page():
         if actions:
             st.subheader('حالة إلغاء التسجيل وإعادة التهيئة')
             st.dataframe([{'معرّف الطلب':a['command_id'],'الجهاز':a['device_id'],'الرقم':a['device_number'],'الإجراء':'إعادة التهيئة' if a['action']=='reinitialize' else 'إلغاء التسجيل','الحالة':{'applied':'تم التطبيق','cancelled_unregistered':'أُلغي بعد حذف التسجيل'}.get(a['status'],'بانتظار اتصال الجهاز واعتماد الإدارة'),'السبب':a.get('error') or ''} for a in actions],hide_index=True,use_container_width=True)
-        st.info('اعتماد البديل يتوقف عند تعذر تأمين المعلقات. بعد إيصال التأمين، يستكمل من آخر بيانات مؤكدة. إذا كان القرص القديم مفقودًا فلا يمكن استرجاع بيانات لم تصل للسيرفر من العدم. لتطبيق طلب محفوظ: يسجل Super Admin الدخول أونلاين من «تجهيز الجهاز» على الجهاز المقصود، ويؤكد الطلب. يبقى الطلب معلقًا حتى وصول إيصال التطبيق من الجهاز.')
+        st.info('اعتماد الجهاز البديل ينتظر تأمين العمليات المعلقة وإيصال التطبيق.')
     except Exception as error:
         if conn is not None:conn.rollback()
         from views.device_registry import device_error_message
@@ -180,7 +175,6 @@ def show_page():
 
 def render_device_invoices(device,actor,conn=None):
     st.subheader('الفواتير الحقيقية المؤكدة لهذا الجهاز')
-    st.caption('قراءة الفواتير المحفوظة على السيرفر فقط؛ لا تشمل فواتير لم تصل بعد، ولا تُعد البيانات لحظية عند انقطاع الجهاز.')
     page=int(st.number_input('صفحة الفواتير — 50 سجلًا',min_value=1,max_value=100000,value=1,key='device_invoice_page_'+device['device_id']))
     st.button('تحديث الفواتير',key='device_invoice_refresh_'+device['device_id'])
     if os.name=='nt':

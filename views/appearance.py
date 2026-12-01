@@ -202,7 +202,6 @@ def show_page():
 
     elif st.session_state["appearance_section"] == "company" and current_role == "Super_Admin":
         st.subheader("🏢 هوية المنشأة — Super Admin فقط")
-        st.caption("هذه البيانات محمية ولا يمكن للـ Admin أو أي فئة تشغيلية تغييرها.")
         a, b = st.columns(2)
         updated["company_name"] = ui_field(a.text_input, "appearance:198", "اسم الشركة / المجموعة", settings.get("company_name", ""))
         updated["trade_name"] = ui_field(b.text_input, "appearance:199", "الاسم التجاري", settings.get("trade_name", ""))
@@ -217,7 +216,6 @@ def show_page():
     elif st.session_state["appearance_section"] == "invoice" and current_role == "Super_Admin":
         from views.invoice_qr_image import image_data_uri
         st.subheader("🧾 إعدادات الفواتير")
-        st.caption("تطبق إعدادات QR على الفواتير الجديدة، وتحتفظ إعادة الطباعة بصورة الفاتورة الأصلية.")
         updated["invoice_qr_enabled"] = "1" if ui_field(st.checkbox, "appearance:invoice_qr_enabled", "إظهار QR Code على الفواتير", value=settings.get("invoice_qr_enabled") == "1") else "0"
         if settings.get("invoice_qr_image"):
             st.image(settings["invoice_qr_image"], width=180, caption="الصورة المحفوظة")
@@ -238,7 +236,6 @@ def show_page():
 
     elif st.session_state["appearance_section"] == "scale":
         st.subheader("⚖️ إعدادات باركود الميزان")
-        st.caption("هذه الإعدادات خاصة بالأدمن فقط. اضبطها حسب صيغة الباركود التي يطبعها الميزان.")
         updated["scale_enabled"] = "1" if ui_field(st.checkbox, "appearance:210", "تفعيل قراءة باركود الميزان", value=settings.get("scale_enabled", "0") == "1") else "0"
         a, b = st.columns(2)
         updated["scale_prefix"] = ui_field(a.text_input, "appearance:212", "بداية باركود الميزان (Prefix)", settings.get("scale_prefix", "90"), max_chars=6)
@@ -253,7 +250,6 @@ def show_page():
         updated["scale_value_start"] = str(ui_field(a.number_input, "appearance:221", "موضع بداية الوزن/السعر (يبدأ من 0)", min_value=0, max_value=20, value=int(settings.get("scale_value_start", "7") or 7), step=1))
         updated["scale_value_length"] = str(ui_field(b.number_input, "appearance:222", "عدد أرقام الوزن/السعر", min_value=1, max_value=12, value=int(settings.get("scale_value_length", "5") or 5), step=1))
         updated["scale_divisor"] = str(ui_field(st.number_input, "appearance:223", "معامل القسمة", min_value=1.0, value=float(settings.get("scale_divisor", "100") or 100), step=1.0, help="مثال: 250 جرام مخزنة كـ 00250 ومعامل 1000 = 0.250 كجم"))
-        st.info("إعداد باركود الميزان: 90 + كود صنف/PLU من 5 أرقام + السعر الإجمالي من 5 أرقام + رقم تحقق. السعر داخل الباركود يُقسم على 100.")
 
     else:
         st.subheader("🖼️ شعار النظام")

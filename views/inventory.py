@@ -789,9 +789,9 @@ def show_page():
 
 
         if is_main_warehouse:
-            st.info("🔒 سعر الشراء ومتوسط التكلفة للعرض فقط. بيانات الصنف وسعر البيع تُعدّل من المخزن الرئيسي وتُعمم تلقائياً على جميع الفروع.")
+            st.info("سعر الشراء ومتوسط التكلفة للعرض فقط.")
         else:
-            st.info("🔒 في الفروع يمكن تعديل الكمية فقط. بيانات الصنف والأسعار مركزية من المخزن الرئيسي.")
+            st.info("يمكن تعديل الكمية فقط.")
 
         edited_df = ui_field(st.data_editor, "inventory:789", 
             original_df,
@@ -974,7 +974,6 @@ def show_page():
             )
         else:
             sale_price = 0.0
-            st.info("🔒 سعر البيع سيُسحب تلقائياً من نفس كود الصنف في المخزن الرئيسي.")
 
         if "new_has_expiry" not in st.session_state:
             st.session_state["new_has_expiry"] = False
@@ -1240,7 +1239,6 @@ def barcode_label_panel(code,name,price,branch_id,key='barcode_labels'):
         count=cols[0].number_input('عدد الملصقات',min_value=1,max_value=500,value=1,step=1,key=key+'_count')
         width=cols[1].number_input('عرض الملصق (مم)',min_value=30,max_value=150,value=60,step=1,key=key+'_width')
         height=cols[2].number_input('ارتفاع الملصق (مم)',min_value=25,max_value=100,value=40,step=1,key=key+'_height')
-        st.caption('يُطبع الكود كما هو، ولا تتغير بيانات الصنف. اختيار الطابعة من نافذة الطباعة في المتصفح.')
         if st.button('معاينة وطباعة الباركود',key=key+'_preview'):
             try:
                 document=barcode_labels_html(code,name,price,count,width,height)

@@ -138,7 +138,6 @@ def show_page():
         return
 
     st.header("👥 إدارة الموظفين والمستخدمين — HR مصغرة")
-    st.info("الراتب يُسجّل كمصروف على فرع الموظف؛ السلفة مديونية على الموظف وليست مصروفًا. ربط حركات الخزينة الرئيسية ما زال قيد الاستكمال.")
     role=st.session_state.get("role","")
     if role not in ("Super_Admin","Admin","Manager","General_Supervisor"):
         st.warning("🔒 هذه الشاشة متاحة للإدارة فقط."); return
@@ -306,7 +305,7 @@ def show_page():
               "الصلاحية":r["role"],"الفرع":r["branch_name"]} for r in rs]),use_container_width=True,hide_index=True)
             if rs and role in ("Super_Admin", "Admin"):
                 st.markdown("### صلاحيات إضافية حسب المستخدم والفرع")
-                st.caption("تُضاف إلى صلاحيات الجروب ولا تغيّرها. يمكن إلغاؤها لكل فرع على حدة.")
+                st.caption("الصلاحيات الإضافية حسب الفرع")
                 ensure_scoped_permissions(conn)
                 editable = [r for r in rs if role == "Super_Admin" or r["role"] not in ("Super_Admin", "Admin")]
                 if editable and bs:

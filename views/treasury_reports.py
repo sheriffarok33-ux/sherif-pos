@@ -39,7 +39,6 @@ def _money_print(value):
 def show_page():
     back_button(key="back_treasury_reports")
     st.header("🏦 الخزينة وجميع التقارير — الملخص المالي")
-    st.info("المؤشرات هنا للمتابعة. تقارير المبيعات والمشتريات والمخزون والإنتاج والمصروفات متاحة من نفس القسم في القائمة الرئيسية.")
 
     conn = get_db_connection()
     try:
@@ -68,7 +67,7 @@ def show_page():
         _money_metric("📦 إجمالي التكلفة الكلية للمخزون", stock_cost)
         _money_metric("🏷️ قيمة المخزون بسعر البيع", stock_sale)
         _money_metric("📈 الربح المتوقع بالمخزون", stock_sale-stock_cost)
-        st.caption("الربح المتوقع بالمخزون ليس قائمة أرباح وخسائر محاسبية؛ هو فرق قيمة المخزون الحالية بسعر البيع عن تكلفته.")
+        st.caption("قيمة تقديرية للمخزون الحالي.")
 
         st.markdown("### 📊 الربح والخسارة لفترة")
         d1,d2 = st.columns(2)
@@ -88,7 +87,7 @@ def show_page():
         _money_metric("النتيجة التشغيلية قبل تكلفة البضاعة المباعة", result)
         if st.session_state.get("role") == "Super_Admin":
             with st.expander("🛠️ ملاحظة فنية — Super Admin فقط"):
-                st.warning("حساب تكلفة البضاعة المباعة التاريخية لكل فاتورة لم يكتمل بعد؛ لذلك لا تعتمد النتيجة الحالية كصافي ربح محاسبي نهائي.")
+                st.warning("النتيجة لا تشمل تكلفة البضاعة المباعة التاريخية.")
 
         report_html = f"""<html dir='rtl'><head><meta charset='utf-8'><style>body{{font-family:Arial;padding:25px;direction:rtl}} table{{width:100%;border-collapse:collapse}}td{{border:1px solid #999;padding:9px}}@media print{{.no-print{{display:none}}}}</style></head><body><h2 style='text-align:center'>ملخص الخزينة والتقارير</h2><p>الفترة: {start} إلى {end} — {_html_escape(str(selected))}</p><table><tr><td>تكلفة المخزون</td><td>{_money_print(stock_cost)}</td></tr><tr><td>قيمة المخزون بسعر البيع</td><td>{_money_print(stock_sale)}</td></tr><tr><td>المبيعات</td><td>{_money_print(sales)}</td></tr><tr><td>إيرادات أخرى</td><td>{_money_print(revenues)}</td></tr><tr><td>المصروفات</td><td>{_money_print(expenses)}</td></tr><tr><td>النتيجة قبل تكلفة البضاعة المباعة</td><td>{_money_print(result)}</td></tr></table><div class='no-print'><button onclick='window.print()'>🖨️ طباعة</button></div></body></html>"""
         q1,q2=st.columns(2)

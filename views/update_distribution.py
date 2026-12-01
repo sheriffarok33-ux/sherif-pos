@@ -1,5 +1,6 @@
 """Super Admin distribution controls for the existing signed updater."""
 import os
+import logging
 from pathlib import Path
 import streamlit as st
 from views.technical_visibility import technical_details_allowed, require_technical_reader
@@ -53,7 +54,9 @@ def render_distribution():
             rows=data.get('devices',[])
             if rows:st.dataframe([{'الفرع':r.get('branch_name') or r['branch_id'],**row,'حالة التحديث':r.get('update_status','بانتظار التحديث')} for r,row in zip(rows,device_status_rows(rows))],hide_index=True,use_container_width=True)
             else:st.info('لا توجد أجهزة مسجلة للعرض')
-        except Exception as exc:st.info('تعذر تحميل إدارة نطاق التحديث: '+str(exc))
+        except Exception:
+            logging.getLogger(__name__).exception('Failed to load update distribution controls')
+            st.info('تعذر تحميل إدارة نطاق التحديث.')
 
 
 def installation_time(value):
@@ -67,7 +70,6 @@ def render_release_summary(data):
     info=data.get('software',data);server=info.get('server') or {}
     st.caption('السيرفر الجاري: '+str(server.get('version','غير متوفر'))+' — تحديث '+str((4 if server.get('release_seq') in (53,54,55,56) else server.get('update_number',server.get('release_seq','غير متوفر'))))+
         ' | تحديث Windows المنشور للتوزيع: '+str((4 if info.get('release_seq') in (53,54,55,56) else info.get('update_number',info.get('release_seq','غير متوفر')))))
-    st.caption('المنشور ليس مثبتًا تلقائيًا؛ المثبت أدناه مستند إلى إيصال صحة وحماية بيانات. تاريخ أول تأكيد يُحفظ للإيصالات الجديدة فقط.')
 
 
 def device_status_rows(devices):

@@ -703,7 +703,6 @@ def _show_shift_settlement(branches):
         if closures:
             labels={f"{r['shift_date']} | {r['branch_name']} | وردية {r['shift_number']} | {decimal_display(float(r['net_sales'] or 0), 2)}":r for r in closures}
             row=labels[ui_field(st.selectbox, "expenses:692", 'اختر وردية مغلقة:',list(labels),key='settlement_closure')]
-            st.caption('التعديل هنا يصحح توزيع طرق التحصيل ولا يغيّر فواتير البيع الأصلية. الآجل لا يدخل الخزينة.')
             c1,c2,c3=st.columns(3)
             cash=ui_field(c1.number_input, "expenses:695", 'كاش',min_value=0.0,value=float(row['cash_amount'] or 0),step=1.0,key='set_cash')
             card=ui_field(c2.number_input, "expenses:696", 'بطاقة',min_value=0.0,value=float(row['card_amount'] or 0),step=1.0,key='set_card')

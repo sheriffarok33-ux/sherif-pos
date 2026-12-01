@@ -6,14 +6,12 @@ from sherif_local_identity import provision_fresh
 
 def show_local_first_setup():
     st.title('إعداد SHERIF لأول مرة')
-    st.caption('أنشئ بيانات المنشأة والفرع والجهاز وحساب المدير على هذا الجهاز.')
     with st.form('sherif_local_first_setup'):
         company=st.text_input('اسم المنشأة')
         activity=st.text_input('نوع النشاط')
         branch=st.text_input('اسم الفرع')
         device=st.text_input('اسم الجهاز')
         username='admin'
-        st.caption('اسم المدير: admin')
         password=st.text_input('الرقم السري للمدير (4 أرقام)',type='password',max_chars=4)
         confirm=st.text_input('تأكيد الرقم السري',type='password',max_chars=4)
         submit=st.form_submit_button('حفظ وبدء الاستخدام')

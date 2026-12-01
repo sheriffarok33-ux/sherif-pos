@@ -17,7 +17,6 @@ def show_page():
         return
 
     st.header("⭐ لوحة الأصناف المفضلة (لشاشة الكاشير)")
-    st.info("💡 ضع رقم (1) في عمود 'مفضل' ليظهر الصنف في شاشة الكاشير السريعة. يمكنك أيضاً رفع صورة للصنف.")
     
     conn = get_db_connection()
     b_dict = {b["branch_name"]: b["id"] for b in conn.execute("SELECT id, branch_name FROM branches").fetchall()}
@@ -71,8 +70,6 @@ def show_page():
                         st.image(image_bytes, use_container_width=True)
                     except Exception as e:
                         st.error("خطأ في قراءة الصورة.")
-                else:
-                    st.info("ℹ️ لا توجد صورة مرفوعة لهذا الصنف (سيظهر رمز 🥜 افتراضياً).")
             else:
                 st.info("لا توجد أصناف متاحة.")
                 

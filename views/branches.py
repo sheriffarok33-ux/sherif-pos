@@ -153,7 +153,7 @@ def show_page():
                         st.rerun()
                     except Exception as exc:
                         show_operation_error(exc, announce=True, context='views/branches.py:156')
-                st.caption('المزامنة لا تُغيّر الفرع أو رقم الجهاز تلقائيًا. لا تنقل الجهاز مع وجود معاملات معلقة.')
+                st.caption('لا تنقل جهازًا لديه معاملات معلقة.')
 
                 if st.button('تحرير تفويض التسويات لهذا الجهاز',key='release_settlement_authority'):
                     from branch_auth import admin_release_settlement_device
@@ -173,19 +173,8 @@ def show_page():
 
 
 
-    st.info(
-        "💡 من هنا يمكنك إضافة الفروع الجديدة للبيع اليومي "
-        "أو المخازن الرئيسية، وتعديل أو حذف الفروع الحالية."
-    )
 
     current_user_role = _validated_role()
-
-    if current_user_role in ("Super_Admin", "Admin", "Manager", "General_Supervisor"):
-
-        st.caption(
-            "تلميح للإدارة: تحكم كامل في البنية "
-            "التنظيمية للشركة وفروعها."
-        )
 
     st.markdown("---")
 

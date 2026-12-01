@@ -321,7 +321,6 @@ def _execute_fresh_start(fingerprint):
 
 def _backup_tab():
     st.write('نسخة كاملة مؤرخة، محفوظة قبل أي تصفير ويمكن تنزيلها على جهازك.')
-    st.caption('لاختيار مجلد التنزيل، فعّل سؤال المتصفح عن مكان حفظ كل ملف.')
     if st.button('إنشاء نسخة احتياطية كاملة',key='prep_backup_make'):
         conn=get_db_connection()
         try:
@@ -405,7 +404,6 @@ def _reset_tab(year_end=False):
             selected=sorted(FISCAL & set(catalog))
         else:
             selectable=sorted(set(catalog)-PROTECTED,key=lambda t:(0 if 'archive' in t else 1,LABELS.get(t,t)))
-            st.caption('جميع جداول البيانات المكتشفة معروضة؛ الهوية والفروع والصلاحيات وإعدادات المزامنة محمية.')
             if 'prep_selected' in st.session_state:
                 st.session_state['prep_selected']=[t for t in st.session_state['prep_selected'] if t in selectable]
             selected=st.multiselect('البيانات المطلوب حذفها',selectable,format_func=lambda t:LABELS.get(t,t)+' ['+t+']',key='prep_selected')
@@ -423,7 +421,7 @@ def _reset_tab(year_end=False):
             quantity=0.0
             if 'inventory_batches' in catalog and 'inventory_batches' not in selected:
                 selected=list(selected)+['inventory_batches']
-            st.caption('تُصفّر الأرصدة وتُحذف دفعات المخزون القديمة ضمن النطاق المختار.')
+            st.caption('سيُصفّر الرصيد وتُحذف دفعات المخزون ضمن النطاق المحدد.')
         discard_pending=False
         if not year_end:
             discard_pending=st.checkbox('تصفير شامل لكل بيانات التشغيل والأرشيفات، بما فيها الفواتير والعمليات المعلّقة',key='prep_discard_pending')
@@ -474,7 +472,6 @@ def _sync_controls():
     from offline_store import sync_is_paused, resume_after_preparation
     if sync_is_paused():
         st.warning('مزامنة الرفع متوقفة لحماية السيرفر من بيانات النسخة القديمة. نفّذ تجهيز القاعدة المحلية أولًا، ثم استأنف من هنا.')
-        st.caption('للاستئناف، يلزم توثيق حساب السوبر أدمن أونلاين حتى لو كانت جلسة المتصفح مفتوحة.')
         with st.form('prep_resume_online_auth'):
             sync_username = st.text_input('اسم مستخدم السوبر أدمن', value=st.session_state.get('username', ''), key='prep_sync_username')
             sync_password = st.text_input('كلمة المرور', type='password', key='prep_sync_password')
@@ -494,4 +491,4 @@ def _sync_controls():
             except Exception as exc:
                 show_operation_error(exc, announce=True, context='views/initial_setup_reset.py:493')
     else:
-        st.caption('المزامنة مفعلة. تنفيذ أي تصفير يوقفها حتى تستأنفها من هذه الشاشة.')
+        st.caption('سيتم إيقاف المزامنة حتى استئنافها من هذه الشاشة.')
