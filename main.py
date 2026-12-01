@@ -1,9 +1,14 @@
 from sherif_network import server_enabled
-from central_updater import start_update_service, mark_update_healthy, show_update_status
-import sys as _update_sys
-from pathlib import Path as _UpdatePath
-if server_enabled() or (getattr(_update_sys, 'frozen', False) and _UpdatePath(_update_sys.executable).name.casefold() == 'pos.exe'):
-    start_update_service()
+import sys as _sherif_sys
+from pathlib import Path as _SherifPath
+from central_updater import start_update_service, start_sherif_update_service, mark_update_healthy, show_update_status
+_sherif_install_root = (_SherifPath(_sherif_sys.executable).resolve().parent if getattr(_sherif_sys, 'frozen', False) else _SherifPath(__file__).resolve().parent)
+if server_enabled(): start_update_service(_sherif_install_root)
+try:
+    start_sherif_update_service(_sherif_install_root)
+except Exception:
+    import logging
+    logging.getLogger(__name__).exception('SHERIF update service unavailable')
 from views.page_guard import guarded_page_call as _guarded_page_call
 import streamlit as _page_client_errors
 _page_client_errors.set_option('client.showErrorDetails','none' if isinstance(_page_client_errors.get_option('client.showErrorDetails'),str) else False)

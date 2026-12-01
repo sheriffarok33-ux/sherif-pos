@@ -1,4 +1,8 @@
-"""Independent offline worker; wait for normal POS shutdown without terminating it."""
+"""Offline SHERIF update worker; invoke independently only after closing POS.
+
+No network download and no process termination. Health is a local startup signal;
+production release remains disabled until the worker and launcher are packaged/tested.
+"""
 import argparse
 import hashlib
 import json
@@ -47,6 +51,8 @@ def run(root, timeout=45):
                 health=updater.read_json(marker)
                 image_hash=hashlib.sha256((root/'pos.exe').read_bytes()).hexdigest()
                 if (health.get('nonce')==nonce and health.get('state')=='ready'
+                    and health.get('release_seq')==candidate['release_seq']
+                    and health.get('version')==candidate.get('version')
                     and (health.get('pid')==process.pid or health.get('parent_pid')==process.pid)
                     and image_hash==updater._sherif_exe_item(candidate)['sha256']):
                     updater.atomic_json(stage/'last-good-envelope.json',request['envelope'])
@@ -76,21 +82,36 @@ def run(root, timeout=45):
     return {'state':'rolled_back','release_seq':result['release_seq']}
 
 
+def run_after_safe_exit(root, owner_pid, ticket, timeout=120):
+    """Apply only after the guarded application exit is certified."""
+    root=Path(root).resolve()
+    ticket=Path(ticket).resolve()
+    if (type(owner_pid) is not int or owner_pid<=0 or ticket.parent!=root/'.updates'
+            or not ticket.name.startswith('exit-'+str(owner_pid)+'-') or ticket.suffix!='.json'):
+        raise ValueError('Invalid safe-exit ticket')
+    updater.checked_path(root,'.updates/'+ticket.name)
+    # A prepared update can wait while the cashier is still working.
+    # Never abandon it merely because the safe shutdown takes over two minutes.
+    while not updater.wait_for_update_owner_exit(owner_pid,root,timeout):
+        pass
+    info=updater.read_json(ticket)
+    if (info.get('pid')!=owner_pid or info.get('action')!='apply'
+            or info.get('clean_exit') is not True or info.get('restart') is not True
+            or set(info)!={'pid','action','clean_exit','restart'}):
+        raise ValueError('Safe exit was not confirmed')
+    return run(root)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--root',required=True)
     parser.add_argument('--timeout',type=float,default=45)
-    parser.add_argument('--wait',action='store_true')
+    parser.add_argument('--owner-pid',type=int)
+    parser.add_argument('--exit-ticket')
     args=parser.parse_args()
-    root=Path(args.root).resolve()
-    lock=updater.lock_file(updater.checked_path(root,'.updates/sherif/launcher.lock'),timeout=0)
-    try:
-        if args.wait:
-            while updater.installed_pos_image_present(root,'pos.exe'):
-                time.sleep(2)
-        print(json.dumps(run(root,args.timeout),ensure_ascii=False))
-    finally:
-        lock.close()
+    if (args.owner_pid is None) != (args.exit_ticket is None):parser.error('owner-pid and exit-ticket are required together')
+    result=run_after_safe_exit(args.root,args.owner_pid,args.exit_ticket) if args.owner_pid is not None else run(args.root,args.timeout)
+    print(json.dumps(result,ensure_ascii=False))
 
 
 if __name__=='__main__':main()

@@ -2021,7 +2021,9 @@ def _explicit_exit_ticket(root=ROOT):
     ticket=read_json(path)
     if ticket.get('pid')!=os.getpid() or ticket.get('action') not in ('apply','rollback'):
         raise ValueError('Invalid update exit ticket')
-    ticket['restart']=False
+    # A scheduled signed apply must restart once to verify the new image;
+    # a plain user close must never reopen POS.
+    ticket['restart']=bool(_SCHEDULED and ticket.get('action')=='apply')
     atomic_json(path,ticket)
 
 
@@ -2039,20 +2041,21 @@ def request_program_exit(root=ROOT):
             except KeyError:pass
     if draft_pending(root):raise ValueError('توجد مسودة بيع محفوظة؛ استكملها أو أفرغها صراحةً قبل إغلاق البرنامج.')
     current=getattr(builtins,'_abuzaid_explicit_exit_thread',None)
-    if current is not None and current.is_alive():return
+    if current is not None and current.is_alive():return True
     _explicit_exit_ticket(root)
     builtins._abuzaid_program_exit_requested=True
     def close_when_safe():
-        deadline=time.monotonic()+30
-        while time.monotonic()<deadline:
+        # The WebView close event is canceled until Streamlit sessions and the
+        # database are safely stopped. Keep waiting through reconnect/shutdown
+        # latency; the window must not vanish while pos.exe is left behind.
+        while True:
             try:
                 if try_idle_shutdown(root,runtime,explicit=True):return
             except Exception as exc:_STATUS['shutdown_error_type']=type(exc).__name__
             time.sleep(0.2)
-        builtins._abuzaid_program_exit_requested=False
-        _STATUS['idle_blocked_by']='active_operation_prevented_exit'
     current=threading.Thread(target=close_when_safe,name='abuzaid-explicit-exit',daemon=True)
     builtins._abuzaid_explicit_exit_thread=current;current.start()
+    return True
 
 
 def request_safe_exit():
