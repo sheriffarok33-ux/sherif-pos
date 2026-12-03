@@ -831,8 +831,24 @@ def install_sherif_candidate(root, package, envelope, previous_envelope, current
 
 
 def mark_update_healthy(root=ROOT):
-    root = Path(root)
+    # Accept the caller's Path object directly: the updater is also exercised
+    # under simulated Windows platform flags on non-Windows CI runners.
+    root = root if isinstance(root, Path) else Path(root)
     atomic_json(root/".updates/startup-health.json",dict(version_info(root),pid=os.getpid(),state="ready"))
+
+    # The independent update worker waits for a nonce-bound receipt from this
+    # exact frozen SHERIF process before declaring an update healthy.
+    nonce = os.environ.get("SHERIF_UPDATE_HEALTH_NONCE", "")
+    executable_name = os.path.basename(str(sys.executable).replace("\\\\", "/")).casefold()
+    if (re.fullmatch(r"[a-f0-9]{32}", nonce) and os.name == "nt"
+            and getattr(sys, "frozen", False) and executable_name == "pos.exe"
+            and root.resolve() == ROOT.resolve()):
+        from release_info import release_metadata
+        identity = release_metadata(read_json(root / "APP_VERSION.json"))
+        atomic_json(root / ".updates" / "sherif" / ("health-" + nonce + ".json"),
+                    dict(identity, nonce=nonce, pid=os.getpid(),
+                         parent_pid=os.getppid(), state="ready"))
+
     path = root / ".updates" / "transaction.json"
     journal = read_json(path)
     if journal.get("state") == "trial" and journal.get("attempted"):
