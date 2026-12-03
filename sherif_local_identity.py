@@ -106,12 +106,19 @@ def authorized_branch(conn, user_id):
 LOCAL_AUTH_KEY = 'sherif_local_auth'
 
 
-def provision_fresh(conn, company, branch_name, device_name, username, password, business_type=''):
+def provision_fresh(conn, company, branch_name, device_name, username, password, business_type='', license_document=None):
     """Provision only a genuinely empty local schema, atomically and without network."""
     company, branch_name, device_name, username, business_type = (str(x or '').strip() for x in (company, branch_name, device_name, username, business_type))
     if not all((company, branch_name, device_name, username)) or any(len(x) > 120 for x in (company, branch_name, device_name, username, business_type)):
         raise ValueError('أكمل بيانات المنشأة والفرع والجهاز والمدير بأسماء صالحة.')
     hashed = password_hash(password)
+    license_value=None
+    if __import__('os').name=='nt':
+        if license_document is None:raise ValueError('أرفق ملف الترخيص المعتمد لهذا الجهاز.')
+        from sherif_licensing import verify_document,device_fingerprint
+        verify_document(license_document,device_fingerprint(),company)
+        import json
+        license_value=json.dumps(license_document,ensure_ascii=False,sort_keys=True,separators=(',',':'))
     if conn.in_transaction:
         raise RuntimeError('تعذر بدء التهيئة داخل معاملة أخرى.')
     try:
@@ -136,6 +143,7 @@ def provision_fresh(conn, company, branch_name, device_name, username, password,
         values={MODE_KEY:'1',INSTALLATION_KEY:install_id,DEVICE_KEY:device_id,BRANCH_KEY:str(branch),LOCAL_AUTH_KEY:'local_hash_v1',
                 'device_id':device_id,'bound_device_id':device_id,'branch_id':str(branch),'bound_branch_id':str(branch),
                 'device_number':'1','device_name':device_name,'device_active':'1','setup_complete':'1','invoice_sequence':'0'}
+        if license_value is not None:values['sherif_license_document']=license_value
         conn.executemany('INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)',values.items())
         conn.executemany('INSERT OR REPLACE INTO app_settings(setting_key,setting_value) VALUES(?,?)', [('company_name',company),('business_type',business_type)])
         conn.commit()
@@ -143,3 +151,4 @@ def provision_fresh(conn, company, branch_name, device_name, username, password,
     except Exception:
         conn.rollback()
         raise
+

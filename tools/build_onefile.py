@@ -20,6 +20,7 @@ if (STAGE/'source_map.json').is_file(): previous={r['source']:r for r in json.lo
 extensions=[]; reused=0; mapping=[]
 for source in sorted(ROOT.glob('*.py'))+sorted((ROOT/'views').glob('*.py')):
  if not source.stem.isidentifier(): continue
+ if source.name in {'sherif_admin_api.py','sherif_api_service.py','sherif_cloud_identity.py'}: continue
  relative=source.relative_to(ROOT).as_posix();raw=source.read_bytes();digest=hashlib.sha256(raw).hexdigest()
  module='.'.join(source.relative_to(ROOT).with_suffix('').parts);module='protected_main' if module=='main' else module
  target=STAGE/'compiled'/Path(*module.split('.')).with_suffix('.cp313-win_amd64.pyd');target.parent.mkdir(parents=True,exist_ok=True)
@@ -165,7 +166,7 @@ import sys
 sys.path.insert(0,{str(deps)!r})
 sys.path.insert(0,{str(ROOT/'_BUILD_DEPS'/'webview')!r})
 binaries=[(str(p),str(p.parent.relative_to(STAGE/'compiled'))) for p in (STAGE/'compiled').rglob('*.pyd')]
-a=Analysis([{str(STAGE/'launcher.py')!r}],pathex=[{str(deps)!r},{str(ROOT/'_BUILD_DEPS'/'webview')!r}],binaries=binaries,datas=[d for d in ([({str(METADATA)!r},'.')]+collect_data_files('streamlit')+copy_metadata('streamlit')+copy_metadata('altair')+collect_data_files('barcode')+copy_metadata('python-barcode')+collect_data_files('webview')+copy_metadata('pywebview')) if Path(d[0]).suffix.casefold() not in {'.py','.pyw','.pyx','.pyi'}],hiddenimports=['webview','webview.event','webview.platforms.winforms','webview.platforms.edgechromium','clr','clr_loader','pythonnet','bottle','proxy_tools','streamlit.web.bootstrap','streamlit.runtime.scriptrunner.magic_funcs','psycopg2.pool','barcode.codex','barcode.charsets.code128','PIL.ImageFont','PIL.ImageDraw','sqlite3','ssl','msvcrt','pandas','numpy','openpyxl','qrcode','requests','bcrypt','reportlab'],excludes=['views','main','offline_store','branch_auth','auto_sync','Cython','Cython.Compiler','cython'],noarchive=False)
+a=Analysis([{str(STAGE/'launcher.py')!r}],pathex=[{str(deps)!r},{str(ROOT/'_BUILD_DEPS'/'webview')!r}],binaries=binaries,datas=[d for d in ([({str(METADATA)!r},'.')]+collect_data_files('streamlit')+copy_metadata('streamlit')+copy_metadata('altair')+collect_data_files('barcode')+copy_metadata('python-barcode')+collect_data_files('webview')+copy_metadata('pywebview')) if Path(d[0]).suffix.casefold() not in {'.py','.pyw','.pyx','.pyi'}],hiddenimports=['webview','webview.event','webview.platforms.winforms','webview.platforms.edgechromium','clr','clr_loader','pythonnet','bottle','proxy_tools','streamlit.web.bootstrap','streamlit.runtime.scriptrunner.magic_funcs','psycopg2.pool','cryptography.hazmat.primitives.serialization','cryptography.hazmat.primitives.asymmetric.ed25519','barcode.codex','barcode.charsets.code128','PIL.ImageFont','PIL.ImageDraw','sqlite3','ssl','msvcrt','pandas','numpy','openpyxl','qrcode','requests','bcrypt','reportlab'],excludes=['views','main','offline_store','branch_auth','auto_sync','Cython','Cython.Compiler','cython'],noarchive=False)
 a.datas=[entry for entry in a.datas if not entry[0].casefold().endswith(('.py','.pyw','.pyx','.pyi'))]
 pyz=PYZ(a.pure)
 exe=EXE(pyz,a.scripts,a.binaries,a.datas,[],name='pos',debug=False,strip=False,upx=False,console=False)

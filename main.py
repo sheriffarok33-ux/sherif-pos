@@ -932,6 +932,8 @@ def check_user_permission(menu_name):
         return menu_name == "🔎 استعلام الأصناف"
     if role == "Super_Admin":
         return True
+    if menu_name == "🏷️ تخصيص المسميات":
+        return role in ("Super_Admin","Admin")
     if menu_name == "__WORKSTATION_SETUP__":
         return role in ("Super_Admin","Admin","Manager")
     if menu_name == "🧹 تهيئة النظام لأول تشغيل":
@@ -957,6 +959,29 @@ if not _workstation_info():
         else: st.error('هوية الجهاز المحلي غير صالحة؛ لم تتغير بيانات الجهاز.')
     else: _workstation_setup()
     st.stop()
+
+if os.name=='nt':
+    _license_conn=get_local_connection(queue_writes=False)
+    try:
+        _license_status=__import__('sherif_licensing').license_status_from_db(_license_conn)
+        _license_company_row=_license_conn.execute("SELECT setting_value FROM app_settings WHERE setting_key='company_name'").fetchone()
+        _license_company=str(_license_company_row[0]) if _license_company_row else ''
+    finally:_license_conn.close()
+    if _license_status.get('state') not in ('valid','grace','grandfathered'):
+        st.error('الترخيص غير صالح لهذا الجهاز. أرفق ملف الترخيص المعتمد.')
+        from sherif_licensing import device_fingerprint,activate_license_document
+        st.caption('معرّف الجهاز')
+        st.code(device_fingerprint(),language=None)
+        _renewal_file=st.file_uploader('ملف الترخيص',type=['json'],key='license_renewal_file')
+        if st.button('تفعيل الترخيص',key='license_renewal_submit') and _renewal_file is not None:
+            try:
+                _renewal_document=json.loads(_renewal_file.getvalue().decode('utf-8'))
+                _license_conn=get_local_connection(queue_writes=False)
+                try:activate_license_document(_license_conn,_renewal_document,_license_company)
+                finally:_license_conn.close()
+                st.rerun()
+            except Exception:st.error('تعذر تفعيل ملف الترخيص لهذا الجهاز.')
+        st.stop()
 
 if not st.session_state["logged_in"]:
     st.markdown('<style>[data-testid="stForm"] {max-width:400px; margin-inline:auto; box-sizing:border-box;}</style>', unsafe_allow_html=True)
@@ -1249,6 +1274,15 @@ def _ensure_current_session_account():
 
 
 _ensure_current_session_account()
+if server_enabled() and st.session_state.get('logged_in'):
+    try:
+        from sherif_program_labels import request_sync
+        request_sync()
+        from sherif_licensing import request_revocation_sync
+        request_revocation_sync()
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('Could not schedule program-label sync')
 from views.technical_visibility import render_update_controls
 if server_enabled(): render_update_controls(st.session_state.get("role", ""))
 
@@ -1350,6 +1384,7 @@ MENU_GROUPS = {
         ("⚙️ الجرد والتصفير السنوي", "4- إقفال وأرشفة السنة", {}),
         ("🧹 تهيئة النظام لأول تشغيل", "5- تجهيز البيانات", {}),
         ("__WORKSTATION_SETUP__", "6- 🖥️ تجهيز الجهاز", {}),
+        ("🏷️ تخصيص المسميات", "7- تخصيص مسميات البرنامج", {}),
     ],
 }
 
@@ -1404,6 +1439,8 @@ def _ordered_menu_groups():
     return result
 
 MENU_GROUPS = _ordered_menu_groups()
+from sherif_program_labels import read_local_labels,apply_menu_labels
+MENU_GROUPS = apply_menu_labels(MENU_GROUPS,read_local_labels())
 
 def allowed_group_entries(group_name):
     return [
@@ -1832,6 +1869,12 @@ elif choice == "🥜 التحميص والخلط":
         _guarded_page_call(roasting_blending.show_page)
     except ImportError:
         st.warning("⚠️ ملف شاشة التحميص والخلط غير موجود.")
+elif choice == "🏷️ تخصيص المسميات":
+    try:
+        from views.program_labels import show_page
+        _guarded_page_call(show_page,_ORIGINAL_MENU_GROUPS)
+    except ImportError:
+        st.warning('ملف شاشة تخصيص المسميات غير موجود.')
 elif choice == "🎨 تخصيص المظهر":
     try:
         from views import appearance as appearance_view
@@ -1851,3 +1894,4 @@ elif choice == "📈 ملخص الخزينة والتقارير":
     except ImportError as e:
         st.warning("⚠️ ملف شاشة ملخص الخزينة والتقارير غير موجود.")
         st.code(str(e))
+

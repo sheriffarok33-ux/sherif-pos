@@ -44,3 +44,6 @@ dist/
 *.dump
 *.bak
 *.backup
+
+# Private SHERIF license signing material
+_SIGNING/

@@ -259,6 +259,59 @@ def local_device_info():
         conn.close()
 
 
+def configure_standalone_device(branch_id, device_name, device_number, active, actor_id):
+    """Bind local workstation metadata without contacting or enrolling a central server."""
+    from sherif_network import server_enabled
+    if server_enabled():
+        raise RuntimeError('استخدم اعتماد الجهاز المركزي عند تهيئة السيرفر')
+    from offline_store import get_device_id, get_local_connection, _SYNC_LOCK
+    branch_id=int(branch_id)
+    device_name=str(device_name or '').strip()
+    device_number=str(device_number or '').strip()
+    if branch_id < 1:
+        raise ValueError('اختر فرعًا صالحًا')
+    if not device_number.isascii() or not device_number.isdecimal() or not 1 <= int(device_number) <= 999999999:
+        raise ValueError('رقم الجهاز يجب أن يكون رقمًا موجبًا')
+    device_number=str(int(device_number))
+    if not device_name or len(device_name)>80:
+        raise ValueError('اكتب اسم الجهاز بصورة صحيحة')
+    if actor_id is None:
+        raise PermissionError('يلزم دخول مستخدم مخول')
+    with _SYNC_LOCK:
+        conn=get_local_connection(queue_writes=False)
+        try:
+            actor=conn.execute('SELECT role,is_active FROM users WHERE id=?',(int(actor_id),)).fetchone()
+            if not actor or str(actor['is_active']).lower() not in ('1','true') or actor['role'] not in ('Super_Admin','Admin'):
+                raise PermissionError('تجهيز الجهاز يتطلب Super_Admin أو Admin نشطًا')
+            branch=conn.execute('SELECT id FROM branches WHERE id=? AND COALESCE(is_active,1)=1',(branch_id,)).fetchone()
+            if not branch:
+                raise ValueError('الفرع غير موجود أو غير نشط')
+            device_id=get_device_id()
+            old=dict(conn.execute("SELECT key,value FROM local_meta WHERE key IN ('bound_device_id','device_active')").fetchall())
+            if old.get('bound_device_id') and old['bound_device_id'] != device_id:
+                raise ValueError('هوية الجهاز المحلية لا تطابق التسجيل المحفوظ؛ لم تتغير البيانات')
+            conn.execute('BEGIN IMMEDIATE')
+            values={
+                'branch_id':str(branch_id),
+                'bound_branch_id':str(branch_id),
+                'bound_device_id':device_id,
+                'device_name':device_name,
+                'device_number':device_number,
+                'device_active':'1' if bool(active) else '0',
+                'server_enrolled':'0',
+                'device_token':'',
+                'setup_complete':'1',
+            }
+            conn.executemany('INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)',values.items())
+            conn.commit()
+            return {'device_id':device_id,'branch_id':branch_id,'device_number':device_number,'device_name':device_name,'is_active':bool(active),'server_enrolled':False}
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
 def configure_local_device(branch_id, device_name, device_number, active=True, command_id=None, replacement_command_id=None, recovery=None):
     """Super Admin enrollment; retain identity and persist a crash-recovery intent."""
     from offline_store import get_device_id,get_local_connection,_SYNC_LOCK

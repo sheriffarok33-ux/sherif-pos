@@ -108,27 +108,43 @@ def show_page():
 
     st.header("🏢 إدارة الفروع والمخازن المستقلة")
 
+    from sherif_network import server_enabled
+    if __import__('os').name=='nt' and server_enabled():
+        conn=get_db_connection()
+        try:
+            branches=[dict(row) for row in conn.execute('SELECT id,branch_name,branch_type,is_active FROM branches ORDER BY id').fetchall()]
+        finally:
+            conn.close()
+        st.dataframe([{'المعرف':b['id'],'الفرع أو المخزن':b['branch_name'],'النوع':b.get('branch_type') or 'فرع','الحالة':'نشط' if b.get('is_active',1) else 'غير نشط'} for b in branches],hide_index=True,use_container_width=True)
+        st.info('تُدار الفروع والمخازن من الإدارة المركزية، وتظهر هنا بعد المزامنة.')
+        return
+
     if _validated_role() in ('Super_Admin','Admin','Manager'):
         try:
             from views.branch_sync_state import display_receipt_summary,invoice_receipt_summary
-            if __import__('os').name=='nt':
-                from central_inventory import load_overview
-                data,_,_=load_overview(st.session_state.get('user_id'),_validated_role(),False,None)
+            if __import__('os').name=='nt' and server_enabled():
+                from central_inventory import load_cached_overview,request_overview_refresh
+                actor_id=st.session_state.get('user_id');actor_role=_validated_role()
+                data,_,_=load_cached_overview(actor_id,actor_role,st.session_state.get('branch_id'))
+                request_overview_refresh(actor_id,actor_role,st.session_state.get('branch_id'))
+                if data is None:st.info('جارٍ تحديث بيانات الفواتير المؤكدة.')
+                else:display_receipt_summary(data,[row['id'] for row in data['branches']])
             else:
                 c=get_db_connection()
                 try:
                     branches=[dict(row) for row in c.execute('SELECT id,branch_name FROM branches ORDER BY id').fetchall()]
                     data={'branches':branches,'last_synced_invoices':invoice_receipt_summary(c,[row['id'] for row in branches])}
                 finally:c.close()
-            display_receipt_summary(data,[row['id'] for row in data['branches']])
-        except Exception as exc:st.warning('تعذر جلب آخر الفواتير المؤكدة: '+str(exc))
+                display_receipt_summary(data,[row['id'] for row in data['branches']])
+        except Exception:
+            st.info('بيانات الفواتير غير متاحة الآن.')
 
     if _validated_role() == 'Super_Admin':
         with st.expander('🖥️ إدارة وتهيئة أجهزة الفروع', expanded=True):
-            from branch_auth import local_device_info, configure_local_device
+            from branch_auth import local_device_info, configure_local_device, configure_standalone_device
             from offline_store import get_device_id
             info = local_device_info()
-            st.caption('اعتماد مركزي من Super Admin؛ لا يمكن تكرار رقم جهاز نشط داخل الفرع.')
+            st.caption('تجهيز محلي للجهاز.' if not server_enabled() else 'اعتماد مركزي من Super Admin؛ لا يمكن تكرار رقم جهاز نشط داخل الفرع.')
             st.code(get_device_id(), language=None)
             conn_device = get_db_connection()
             try:
@@ -148,27 +164,32 @@ def show_page():
                     save = st.form_submit_button('💾 حفظ إعدادات الجهاز', use_container_width=True)
                 if save:
                     try:
-                        configure_local_device(target, device_name, device_num, active)
-                        notify_success('تم اعتماد الجهاز مركزيًا وحفظ تعريفه محليًا')
+                        if server_enabled():
+                            configure_local_device(target, device_name, device_num, active)
+                            notify_success('تم اعتماد الجهاز مركزيًا وحفظ تعريفه محليًا')
+                        else:
+                            configure_standalone_device(target, device_name, device_num, active, st.session_state.get('user_id'))
+                            notify_success('تم حفظ إعدادات الجهاز محليًا')
                         st.rerun()
                     except Exception as exc:
                         show_operation_error(exc, announce=True, context='views/branches.py:156')
                 st.caption('لا تنقل جهازًا لديه معاملات معلقة.')
 
-                if st.button('تحرير تفويض التسويات لهذا الجهاز',key='release_settlement_authority'):
-                    from branch_auth import admin_release_settlement_device
-                    from views.adjustments import secure_action_dialog
-                    secure_action_dialog('تحرير تفويض جهاز التسويات',admin_release_settlement_device)
-                if st.button('تحميل الأجهزة المعتمدة للتسويات',key='load_settlement_devices'):
-                    from branch_auth import admin_list_devices
-                    try:st.session_state['settlement_device_choices']=admin_list_devices()
-                    except Exception:st.error('تعذر تحميل الأجهزة؛ يلزم دخول الإدارة أونلاين.')
-                choices=[d for d in st.session_state.get('settlement_device_choices',[]) if int(d.get('branch_id') or 0)==int(target) and d.get('is_active')]
-                if choices:
-                    selected=st.selectbox('جهاز التسويات المعتمد للفرع',choices,format_func=lambda d:str(d.get('device_number') or d['device_id']),key='settlement_authority_choice')
-                    if st.button('اعتماد جهاز التسويات',key='grant_settlement_authority'):
+                if server_enabled():
+                    if st.button('تحرير تفويض التسويات لهذا الجهاز',key='release_settlement_authority'):
+                        from branch_auth import admin_release_settlement_device
                         from views.adjustments import secure_action_dialog
-                        secure_action_dialog('اعتماد جهاز التسويات',_confirm_settlement_device,target,selected['device_id'])
+                        secure_action_dialog('تحرير تفويض جهاز التسويات',admin_release_settlement_device)
+                    if st.button('تحميل الأجهزة المعتمدة للتسويات',key='load_settlement_devices'):
+                        from branch_auth import admin_list_devices
+                        try:st.session_state['settlement_device_choices']=admin_list_devices()
+                        except Exception:st.error('تعذر تحميل الأجهزة؛ يلزم دخول الإدارة أونلاين.')
+                    choices=[d for d in st.session_state.get('settlement_device_choices',[]) if int(d.get('branch_id') or 0)==int(target) and d.get('is_active')]
+                    if choices:
+                        selected=st.selectbox('جهاز التسويات المعتمد للفرع',choices,format_func=lambda d:str(d.get('device_number') or d['device_id']),key='settlement_authority_choice')
+                        if st.button('اعتماد جهاز التسويات',key='grant_settlement_authority'):
+                            from views.adjustments import secure_action_dialog
+                            secure_action_dialog('اعتماد جهاز التسويات',_confirm_settlement_device,target,selected['device_id'])
 
 
 

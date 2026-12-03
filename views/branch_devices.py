@@ -95,9 +95,15 @@ def show_page():
             elif device.get('registration_state')=='unregistered':
                 st.info('تسجيل الجهاز محذوف؛ السجل المعروض للمراجعة فقط. أضف نفس المعرّف من إضافة جهاز جديد ثم اعتمده من الجهاز نفسه.')
             targets={int(b['id']):str(b['branch_name']) for b in branches if b.get('is_active',1)}
+            if device['is_active'] and _validated_role() in ('Super_Admin','Manager'):
+                with st.form('device_name_only_'+chosen,clear_on_submit=False):
+                    renamed=st.text_input('اسم الجهاز',value=device.get('device_name') or ('جهاز '+str(device['device_number'])),max_chars=80,key='device_name_only_value_'+chosen)
+                    rename_submit=st.form_submit_button('حفظ اسم الجهاز')
+                if rename_submit:
+                    result=save(chosen,int(device['branch_id']),str(device['device_number']),renamed.strip())
+                    st.session_state['_device_registry_notice']=result['message'];st.rerun()
             if targets and device['is_active'] and _validated_role() in ('Super_Admin','Manager'):
                 with st.form('device_admin_edit_'+chosen,clear_on_submit=False):
-                    name=st.text_input('اسم الجهاز',value=device.get('device_name') or ('جهاز '+str(device['device_number'])),max_chars=80)
                     bid=st.selectbox('الفرع المرتبط',list(targets),index=list(targets).index(int(device['branch_id'])) if int(device['branch_id']) in targets else 0,format_func=lambda value:targets[value])
                     number=st.number_input('رقم الجهاز داخل الفرع',min_value=1,max_value=999999999,value=int(device['device_number']),step=1)
                     approved=st.checkbox('أؤكد حفظ طلب التعديل لهذه الهوية؛ يُطبق من الجهاز نفسه بعد تأمين عملياته')
@@ -105,7 +111,8 @@ def show_page():
                 if submitted:
                     if not approved:st.error('يلزم تأكيد الهوية وطلب التعديل')
                     else:
-                        result=save(chosen,bid,number,name.strip());st.session_state['_device_registry_notice']=result['message'];st.rerun()
+                        current_name=str(device.get('device_name') or ('جهاز '+str(device['device_number'])))
+                        result=save(chosen,bid,number,current_name);st.session_state['_device_registry_notice']=result['message'];st.rerun()
             else:st.info('الجهاز غير النشط يحتاج اعتمادًا إداريًا.')
 
             if device['is_active'] and _validated_role() in ('Super_Admin','Manager'):

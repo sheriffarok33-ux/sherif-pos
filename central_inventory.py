@@ -4,6 +4,8 @@ import json
 import math
 import os
 import html
+import threading
+import time
 from datetime import datetime, timezone
 
 
@@ -161,6 +163,62 @@ def load_overview(user_id, role, force=False, branch_id=None):
     finally:conn.close()
 
 
+_OVERVIEW_REFRESH_LOCK=threading.Lock()
+_OVERVIEW_REFRESHING=set()
+_OVERVIEW_REFRESH_LAST={}
+
+def load_cached_overview(user_id, role, branch_id=None):
+    """Read the last validated Windows snapshot only; never make a network call."""
+    if os.name!='nt' or type(user_id) is not int or user_id<=0:
+        return None,None,'offline'
+    from offline_store import get_local_connection
+    conn=get_local_connection(queue_writes=False)
+    try:
+        try:
+            row=conn.execute('SELECT payload,fetched_at FROM central_inventory_view_cache WHERE user_id=?',(user_id,)).fetchone()
+        except Exception:
+            return None,None,'offline'
+        if not row:return None,None,'offline'
+        try:
+            data=validate_snapshot(json.loads(row[0]),role)
+            if data.get('user_id') not in (None,user_id):raise ValueError('Account mismatch')
+            if role not in GLOBAL_ROLES and any(b['id']!=branch_id for b in data['branches']):raise ValueError('Branch mismatch')
+            datetime.fromisoformat(row[1])
+        except (ValueError,TypeError,KeyError):
+            return None,None,'offline'
+        return data,row[1],'cached'
+    finally:
+        conn.close()
+
+def request_overview_refresh(user_id, role, branch_id=None, force=False):
+    """Schedule central overview refresh outside Streamlit's UI execution thread."""
+    if os.name!='nt' or type(user_id) is not int or user_id<=0:
+        return False
+    from sherif_network import server_enabled
+    if not server_enabled():return False
+    try:
+        from auto_sync import auto_sync_status
+        if auto_sync_status().get('server_reachable') is False:return False
+    except Exception:
+        return False
+    key=(user_id,str(role),None if branch_id is None else int(branch_id))
+    now=time.monotonic()
+    with _OVERVIEW_REFRESH_LOCK:
+        if key in _OVERVIEW_REFRESHING:return False
+        if not force and now-_OVERVIEW_REFRESH_LAST.get(key,0)<25:return False
+        _OVERVIEW_REFRESHING.add(key)
+        _OVERVIEW_REFRESH_LAST[key]=now
+    def refresh():
+        try:
+            load_overview(user_id,role,True,branch_id)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('Central dashboard refresh failed')
+        finally:
+            with _OVERVIEW_REFRESH_LOCK:_OVERVIEW_REFRESHING.discard(key)
+    threading.Thread(target=refresh,name='sherif-overview-refresh',daemon=True).start()
+    return True
+
 def render_alerts(data,selected_ids):
     import streamlit as st
     alerts=[r for r in data.get('alerts',[]) if r['branch_id'] in selected_ids]
@@ -202,11 +260,25 @@ def render_dashboard(username,role,branch_id=None):
     from views.company_brand import company_label
     st.markdown(f'<div class="az-intro">☕ {company_label()} — أهلاً {html.escape(str(username))} | لوحة البيانات المركزية</div>',unsafe_allow_html=True)
     force=st.button('تحديث بيانات كل الفروع' if role in GLOBAL_ROLES else 'تحديث بيانات الفرع',key='central_inventory_refresh')
-    try:data,stamp,state=load_overview(st.session_state.get('user_id'),role,force,branch_id)
-    except Exception:
-        st.error('البيانات المركزية غير متاحة.');return
-    if data is None:
-        st.warning('يلزم تأكيد دخول المستخدم أونلاين لتنزيل لوحة الفروع والتنبيهات لأول مرة.' if state=='authentication_required' else 'البيانات المركزية غير متاحة للحساب الحالي.');return
+    user_id=st.session_state.get('user_id')
+    if os.name=='nt':
+        data,stamp,state=load_cached_overview(user_id,role,branch_id)
+        stale=True
+        if stamp:
+            try:stale=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()>=30
+            except (ValueError,TypeError):stale=True
+        if force or data is None or stale:
+            request_overview_refresh(user_id,role,branch_id,force=bool(force))
+            if force:st.info('جارٍ تحديث البيانات في الخلفية؛ يمكنك متابعة العمل.')
+        if data is None:
+            st.info('البيانات المركزية غير متاحة.')
+            return
+    else:
+        try:data,stamp,state=load_overview(user_id,role,force,branch_id)
+        except Exception:
+            st.info('البيانات المركزية غير متاحة.');return
+        if data is None:
+            st.info('البيانات المركزية غير متاحة للحساب الحالي.');return
     st.caption('آخر مزامنة ناجحة للوحة والتنبيهات: '+datetime.fromisoformat(stamp).astimezone().strftime('%Y-%m-%d %H:%M:%S'))
     if state in ('online','cached'):st.caption('المرجع: بيانات السيرفر المركزية — تحديث تلقائي كل 30 ثانية.')
     else:st.warning('عرض آخر بيانات مركزية محفوظة؛ العمليات غير المتزامنة مش داخلة فيها.'+(' أكد الدخول أونلاين لاستعادة التحديث.' if state=='authentication_required' else ''))
@@ -247,8 +319,11 @@ def render_dashboard(username,role,branch_id=None):
 
 def show_central_inventory(role):
     import streamlit as st
-    callback=st.fragment(run_every=30)(render_dashboard) if hasattr(st,'fragment') else render_dashboard
-    callback(st.session_state.get('username',''),role,st.session_state.get('branch_id'))
+    if os.name=='nt':
+        callback=st.fragment(run_every=30)(render_dashboard) if hasattr(st,'fragment') else render_dashboard
+        callback(st.session_state.get('username',''),role,st.session_state.get('branch_id'))
+        return
+    render_dashboard(st.session_state.get('username',''),role,st.session_state.get('branch_id'))
 
 
 def headquarters_context(require_headquarters=True):
@@ -288,26 +363,25 @@ def headquarters_frontend(choice, menu_groups=None):
     """Original server screens online; original cached dashboard offline. No local central writes."""
     import streamlit as st
     if os.name!='nt' or st.session_state.get('role') not in GLOBAL_ROLES:return False
-    # POS and its archive/shift views always use the authenticated local session.
-    # Central management retains its separate server login and permissions.
-    if choice.startswith('__') or choice in ('🛒 نقطة البيع (POS)','🤖 المساعد الذكي AI'):return False
+    from sherif_network import server_enabled
+    if not server_enabled() or choice!='🏢 إدارة الفروع':return False
+    # Only branch administration is centrally authoritative on a connected Windows device.
+    # Other screens stay local so unavailable remote services cannot block work.
     try:context=headquarters_context(require_headquarters=st.session_state.get('role') not in ('Super_Admin','Admin'))
     except Exception:
-        st.error('تعذر التحقق من اعتماد جهاز المركز؛ تم منع فتح شاشة تعديل مركزية بأرصدة محلية.');return True
+        import logging
+        logging.getLogger(__name__).exception('Central branch context unavailable')
+        return False
     if not context:return False
-    import requests
-    @st.cache_data(ttl=15,show_spinner=False)
-    def reachable(url):
-        try:return requests.get(url,timeout=4,allow_redirects=False).status_code==200
-        except requests.RequestException:return False
-    if not reachable(context['url']):
-        st.warning('المركز الرئيسي غير متصل: التعديل المركزي متوقف بأمان. دي آخر بيانات ولوحة وتنبيهات محفوظة.')
-        st.error('تعذر الاتصال بالإدارة المركزية حالياً. شاشة البيع المحلية متاحة.');return True
+    try:
+        from auto_sync import auto_sync_status
+        if not auto_sync_status().get('server_reachable'):return False
+    except Exception:
+        return False
     if hasattr(st,'fragment'):
         @st.fragment(run_every=30)
         def refresh_central_cache():
-            try:load_overview(st.session_state.get('user_id'),st.session_state.get('role'),True,st.session_state.get('branch_id'))
-            except Exception:pass
+            request_overview_refresh(st.session_state.get('user_id'),st.session_state.get('role'),st.session_state.get('branch_id'))
         refresh_central_cache()
     from urllib.parse import urlencode
     entries=[entry for group in (menu_groups or {}).values() for entry in group if entry[0]==choice]
@@ -439,4 +513,5 @@ def restore_central_web_session():
     st.session_state.update(logged_in=True,user_id=user['id'],username=user['username'],role=user['role'],
         branch_id=user['branch_id'],connection_mode='central_postgresql',_reference_sync_done_this_login=True,
         _central_web_device=user['device_id'])
+
 

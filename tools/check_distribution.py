@@ -11,10 +11,10 @@ from pathlib import Path
 SOURCE_SUFFIXES = {'.py', '.pyw', '.pyc', '.pyo'}
 DATABASE_SUFFIXES = {'.db', '.sqlite', '.sqlite3', '.db-wal', '.db-shm'}
 SENSITIVE_SUFFIXES = {'.pem', '.key', '.p12', '.pfx'}
-FORBIDDEN_DIRS = {'local_server', '_temp_tests', '__pycache__', '.git', '.env'}
+FORBIDDEN_DIRS = {'local_server', '_temp_tests', '__pycache__', '.git', '.env', '_signing'}
 FORBIDDEN_FILES = {'server_url.txt', 'sherif_connection.json'}
 # The reviewed upstream certifi bundle, pinned to its exact SHA-256.
-TRUSTED_CA_BUNDLES = {'_internal/certifi/cacert.pem': '9cc2a774b5198dcff14d9be1e66091f538975d867ce029a96bce15a55dfd730f'}
+TRUSTED_CA_BUNDLES = {'_internal/certifi/cacert.pem': 'bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1'}
 
 
 def inspect(root):
