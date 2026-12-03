@@ -90,6 +90,8 @@ def version_info(root=ROOT):
 def _write_installed_metadata(root, manifest):
     """Persist the version authenticated by the signed release envelope."""
     from release_info import release_metadata
+    if manifest.get("component") != "windows":
+        raise ValueError("Only a verified Windows release can set installed version metadata")
     keys = ("version", "component", "release_seq", "numbering_epoch", "update_number")
     metadata = release_metadata({key: manifest[key] for key in keys})
     atomic_json(Path(root) / "APP_VERSION.json", metadata)
