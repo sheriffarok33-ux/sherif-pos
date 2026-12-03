@@ -9,14 +9,17 @@ class CloseTests(unittest.TestCase):
     def tearDown(self):
         for name in ('_abuzaid_browser_close_notices','_abuzaid_browser_close_requested','_abuzaid_program_exit_requested'):
             if hasattr(builtins,name): delattr(builtins,name)
-    def test_frozen_sherif_starts_update_and_close_monitors(self):
-        with patch.object(updater, 'Path', PosixPath), patch.object(updater.os, 'name', 'nt'), patch.object(updater.sys, 'frozen', True, create=True), \
+    def test_frozen_sherif_does_not_start_legacy_update_service(self):
+        # pos.exe uses the signed independent SHERIF channel bootstrap in main.py.
+        # The legacy updater must not start a second worker for the same app.
+        with patch.object(updater, 'Path', PosixPath), patch.object(updater.os, 'name', 'nt'), \
+             patch.object(updater.sys, 'frozen', True, create=True), \
              patch.object(updater.sys, 'executable', 'C:/app/pos.exe'), \
              patch.object(updater, 'start_sherif_update_service') as update, \
              patch.object(updater, 'start_idle_monitor') as monitor:
             updater.start_update_service('root')
-        update.assert_called_once_with('root')
-        monitor.assert_called_once_with('root')
+        update.assert_not_called()
+        monitor.assert_not_called()
     def test_close_preserves_active_window_and_unconfirmed_carts(self):
         class Manager:
             active=True
