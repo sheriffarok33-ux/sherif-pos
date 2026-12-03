@@ -424,6 +424,8 @@ def _next_file(names, state_key, mode, step):
 
 
 def _audio_section(folder):
+    if st.button("🔄 تحديث الملفات", key="break_audio_refresh"):
+        st.rerun()
     files = _media_files(folder, {".mp3", ".wav", ".m4a"})
     if not files:
         st.info("لا توجد ملفات صوتية.")
@@ -449,6 +451,8 @@ def _audio_section(folder):
 
 
 def _images_section(folder):
+    if st.button("🔄 تحديث الملفات", key="break_images_refresh"):
+        st.rerun()
     files = _media_files(folder, {".jpg", ".jpeg", ".png", ".webp"})
     if not files:
         st.info("لا توجد صور.")
@@ -487,6 +491,8 @@ def _images_section(folder):
 
 
 def _video_section(folder):
+    if st.button("🔄 تحديث الملفات", key="break_video_refresh"):
+        st.rerun()
     files = _media_files(folder, {".mp4", ".webm"})
     if not files:
         st.info("لا توجد ملفات فيديو.")
