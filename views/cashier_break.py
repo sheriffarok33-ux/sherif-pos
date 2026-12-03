@@ -1,6 +1,9 @@
 """Cashier-only break area. No POS database writes or network calls."""
+import os
 import random
+import sys
 import streamlit as st
+from pathlib import Path
 
 SURAHS = {
     'الفاتحة': 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ ۝ الرَّحْمَٰنِ الرَّحِيمِ ۝ مَالِكِ يَوْمِ الدِّينِ ۝ إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ ۝ اهْدِنَا الصِّرَاطَ الْمُسْتَقِيمَ ۝ صِرَاطَ الَّذِينَ أَنْعَمْتَ عَلَيْهِمْ غَيْرِ الْمَغْضُوبِ عَلَيْهِمْ وَلَا الضَّالِّينَ',
@@ -143,7 +146,6 @@ def _words():
         st.rerun()
 
 
-from pathlib import Path
 import json
 import html
 
@@ -351,28 +353,396 @@ def _chess_notice():
     st.subheader('♟️ الشطرنج')
     st.info('الشطرنج الكامل يحتاج محرك لعب وواجهة مستقلة؛ لم نضفه في هذه النسخة حتى لا نعرض لعبة غير مكتملة.')
 
-def show():
-    if st.session_state.get('role') != 'Cashier' or not st.session_state.get('logged_in'):
-        st.error('هذه الاستراحة متاحة للكاشير فقط.')
-        st.stop()
-    _css()
-    st.markdown('<div class="break-head"><h1>☕ استراحة أبو زيد</h1><p>وقت راحة لطيف — شاشة البيع مؤمّنة</p><small>لا يتم إغلاق الوردية أو حذف السلة</small></div>',unsafe_allow_html=True)
-    st.write('')
-    if st.button('🔐 العودة للكاشير — إدخال كلمة المرور', key='break_back_top', use_container_width=True):
-        st.session_state['break_show_unlock'] = True
-        st.rerun()
-    if st.session_state.get('break_show_unlock'):
-        _unlock()
-        st.divider()
-    tab1,tab2=st.tabs(['📖 القرآن والأذكار','🎮 الألعاب'])
-    with tab1:
+
+def can_access():
+    if not st.session_state.get("logged_in"):
+        return False
+    role = st.session_state.get("role", "")
+    if role in ("Cashier", "Super_Admin", "Admin"):
+        return True
+    user_id = st.session_state.get("user_id")
+    branch_id = st.session_state.get("branch_id")
+    if user_id is None:
+        return False
+    conn = None
+    try:
+        from offline_store import get_local_connection
+        from views.scoped_permissions import has_scoped_permission, scoped_branch_ids
+        conn = get_local_connection()
+        if branch_id is not None:
+            return has_scoped_permission(conn, user_id, branch_id, "cashier_break_access")
+        return bool(scoped_branch_ids(conn, user_id, "cashier_break_access"))
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _media_directories():
+    root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    folders = {
+        "audio": root / "Media" / "Audio",
+        "images": root / "Media" / "Images",
+        "videos": root / "Media" / "Videos",
+    }
+    for folder in folders.values():
+        folder.mkdir(parents=True, exist_ok=True)
+    return folders
+
+
+def _media_files(folder, extensions):
+    try:
+        return sorted(
+            (path for path in folder.iterdir()
+             if path.is_file() and not path.is_symlink() and path.suffix.lower() in extensions),
+            key=lambda path: path.name.casefold(),
+        )
+    except OSError:
+        return []
+
+
+def _open_media_folders(folders):
+    if st.session_state.get("role") not in ("Super_Admin", "Admin"):
+        return
+    opener = getattr(os, "startfile", None)
+    if opener is None:
+        return
+    for label, key in (("الصوتيات", "audio"), ("الصور", "images"), ("الفيديو", "videos")):
+        if st.button("📂 فتح مجلد " + label, key="break_open_" + key):
+            try:
+                opener(str(folders[key]))
+            except OSError:
+                st.warning("تعذر فتح المجلد.")
+
+
+def _next_file(names, state_key, mode, step):
+    current = st.session_state.get(state_key, names[0])
+    index = names.index(current) if current in names else 0
+    st.session_state[state_key] = random.choice(names) if mode == "عشوائي" else names[(index + step) % len(names)]
+    st.rerun()
+
+
+def _audio_section(folder):
+    files = _media_files(folder, {".mp3", ".wav", ".m4a"})
+    if not files:
+        st.info("لا توجد ملفات صوتية.")
+    else:
+        names = [path.name for path in files]
+        key = "break_audio_track"
+        if st.session_state.get(key) not in names:
+            st.session_state[key] = names[0]
+        mode = st.selectbox("ترتيب التشغيل", ["متتابع", "عشوائي"], key="break_audio_mode")
+        selected = st.selectbox("الملف الصوتي", names, key=key)
+        st.audio(str(folder / selected), loop=st.checkbox("تكرار الملف", key="break_audio_repeat"))
+        previous, following, shuffle = st.columns(3)
+        if previous.button("السابق", key="break_audio_prev"):
+            _next_file(names, key, mode, -1)
+        if following.button("التالي", key="break_audio_next"):
+            _next_file(names, key, mode, 1)
+        if shuffle.button("اختيار عشوائي", key="break_audio_random"):
+            st.session_state[key] = random.choice(names)
+            st.rerun()
+    with st.expander("المصحف والأذكار"):
         _quran_full()
-        st.info('أذكار قصيرة: سُبْحَانَ اللَّهِ — الْحَمْدُ لِلَّهِ — اللَّهُ أَكْبَرُ — أَسْتَغْفِرُ اللَّهَ')
-    with tab2:
-        game=st.radio('اختر اللعبة',['إكس أو','تحدي الذاكرة','سودوكو','ترتيب الكلمات','الشطرنج'],horizontal=True)
-        if game=='إكس أو': _ttt()
-        elif game=='تحدي الذاكرة': _memory()
-        elif game=='سودوكو': _sudoku()
-        elif game=='ترتيب الكلمات': _words()
-        else: _chess()
+        st.info("سُبْحَانَ اللَّهِ — الْحَمْدُ لِلَّهِ — اللَّهُ أَكْبَرُ — أَسْتَغْفِرُ اللَّهَ")
+
+
+def _images_section(folder):
+    files = _media_files(folder, {".jpg", ".jpeg", ".png", ".webp"})
+    if not files:
+        st.info("لا توجد صور.")
+        return
+    names = [path.name for path in files]
+    mode = st.selectbox("العرض", ["يدوي", "متتابع تلقائي", "عشوائي تلقائي"], key="break_images_mode")
+    key = "break_image_index"
+    st.session_state[key] = int(st.session_state.get(key, 0)) % len(files)
+    if mode == "يدوي":
+        left, right = st.columns(2)
+        if left.button("السابق", key="break_image_prev"):
+            st.session_state[key] = (st.session_state[key] - 1) % len(files)
+        if right.button("التالي", key="break_image_next"):
+            st.session_state[key] = (st.session_state[key] + 1) % len(files)
+        path = files[st.session_state[key]]
+        st.image(str(path), caption=path.name, use_container_width=True)
+        return
+    delay = st.slider("مدة العرض بالثواني", 2, 30, 5, key="break_image_delay")
+    if not hasattr(st, "fragment"):
+        path = files[st.session_state[key]]
+        st.image(str(path), caption=path.name, use_container_width=True)
+        return
+
+    @st.fragment(run_every=delay)
+    def _slideshow():
+        index = int(st.session_state.get(key, 0)) % len(files)
+        path = files[index]
+        st.image(str(path), caption=path.name, use_container_width=True)
+        if mode == "عشوائي تلقائي":
+            choices = [value for value in range(len(files)) if value != index]
+            st.session_state[key] = random.choice(choices) if choices else index
+        else:
+            st.session_state[key] = (index + 1) % len(files)
+
+    _slideshow()
+
+
+def _video_section(folder):
+    files = _media_files(folder, {".mp4", ".webm"})
+    if not files:
+        st.info("لا توجد ملفات فيديو.")
+        return
+    names = [path.name for path in files]
+    key = "break_video_file"
+    if st.session_state.get(key) not in names:
+        st.session_state[key] = names[0]
+    mode = st.selectbox("ترتيب التشغيل", ["متتابع", "عشوائي"], key="break_video_mode")
+    selected = st.selectbox("الفيديو", names, key=key)
+    st.video(str(folder / selected), loop=st.checkbox("تكرار الفيديو", key="break_video_repeat"))
+    previous, following = st.columns(2)
+    if previous.button("السابق", key="break_video_prev"):
+        _next_file(names, key, mode, -1)
+    if following.button("التالي", key="break_video_next"):
+        _next_file(names, key, mode, 1)
+
+
+def _snake():
+    size = 8
+    game = st.session_state.setdefault("break_snake", {
+        "body": [(3, 3), (2, 3), (1, 3)], "food": (5, 4), "direction": (1, 0), "over": False,
+    })
+    controls = st.columns(4)
+    for col, label, direction in zip(controls, ("⬆️", "⬅️", "➡️", "⬇️"),
+                                     ((0, -1), (-1, 0), (1, 0), (0, 1))):
+        if col.button(label, key="break_snake_dir_" + label):
+            game["direction"] = direction
+    if st.button("تحريك", key="break_snake_step", disabled=game["over"]):
+        head = game["body"][0]
+        dx, dy = game["direction"]
+        nxt = (head[0] + dx, head[1] + dy)
+        if (not 0 <= nxt[0] < size or not 0 <= nxt[1] < size or nxt in game["body"]):
+            game["over"] = True
+        else:
+            game["body"].insert(0, nxt)
+            if nxt == game["food"]:
+                empty = [(x, y) for x in range(size) for y in range(size) if (x, y) not in game["body"]]
+                game["food"] = random.choice(empty) if empty else nxt
+            else:
+                game["body"].pop()
+        st.rerun()
+    if game["over"]:
+        st.warning("انتهت اللعبة.")
+    grid = []
+    for y in range(size):
+        grid.append(["🐍" if (x, y) == game["body"][0] else
+                     "🟩" if (x, y) in game["body"] else
+                     "🍎" if (x, y) == game["food"] else "·" for x in range(size)])
+    st.dataframe(grid, hide_index=True, use_container_width=True)
+    if st.button("لعبة جديدة", key="break_snake_reset"):
+        del st.session_state["break_snake"]
+        st.rerun()
+
+
+def _tetris():
+    width, height = 8, 12
+    game = st.session_state.setdefault("break_tetris", {"board": [[0] * width for _ in range(height)], "piece": 0})
+    shapes = [
+        [(0, 0), (1, 0), (0, 1), (1, 1)],
+        [(0, 0), (1, 0), (2, 0), (3, 0)],
+        [(0, 0), (1, 0), (2, 0), (1, 1)],
+    ]
+    piece = shapes[game["piece"] % len(shapes)]
+    xkey = "break_tetris_x"
+    ykey = "break_tetris_y"
+    x = int(st.session_state.get(xkey, 2))
+    y = int(st.session_state.get(ykey, 0))
+    controls = st.columns(4)
+    if controls[0].button("⬅️", key="break_tetris_left"):
+        x = max(0, x - 1)
+    if controls[1].button("➡️", key="break_tetris_right"):
+        x = min(width - 1, x + 1)
+    if controls[2].button("⤵️", key="break_tetris_down"):
+        y = min(height - 1, y + 1)
+    if controls[3].button("تدوير", key="break_tetris_rotate"):
+        piece = [(dy, dx) for dx, dy in piece]
+    if st.button("إسقاط القطعة", key="break_tetris_drop"):
+        while y < height - 1 and not any(y + dy + 1 >= height or game["board"][y + dy + 1][x + dx]
+                                          for dx, dy in piece):
+            y += 1
+        for dx, dy in piece:
+            if y + dy < height:
+                game["board"][y + dy][x + dx] = 1
+        complete = [row for row in game["board"] if not all(row)]
+        game["board"] = [[0] * width for _ in range(height - len(complete))] + complete
+        game["piece"] += 1
+        x, y = 2, 0
+    st.session_state[xkey], st.session_state[ykey] = x, y
+    visible = [row[:] for row in game["board"]]
+    for dx, dy in piece:
+        if y + dy < height and x + dx < width:
+            visible[y + dy][x + dx] = 2
+    st.dataframe([["🟨" if cell == 2 else "🟦" if cell else "·" for cell in row]
+                  for row in visible], hide_index=True, use_container_width=True)
+    if st.button("لعبة جديدة", key="break_tetris_reset"):
+        st.session_state.pop("break_tetris", None)
+        st.session_state.pop(xkey, None)
+        st.session_state.pop(ykey, None)
+        st.rerun()
+
+
+def _solitaire():
+    """Offline single-card Klondike with stock, tableau, and four foundations."""
+    key = "break_solitaire"
+    if key not in st.session_state:
+        deck = [(rank, suit) for suit in "♠♥♦♣" for rank in range(1, 14)]
+        random.shuffle(deck)
+        tableau = []
+        for column in range(7):
+            tableau.append([(deck.pop(), row == column) for row in range(column + 1)])
+        st.session_state[key] = {
+            "stock": [(card, False) for card in deck], "waste": [],
+            "tableau": tableau, "foundations": {suit: [] for suit in "♠♥♦♣"},
+            "selected": None,
+        }
+    game = st.session_state[key]
+
+    def label(card):
+        return {1: "A", 11: "J", 12: "Q", 13: "K"}.get(card[0], str(card[0])) + card[1]
+
+    def selected_card():
+        source = game["selected"]
+        if not source:
+            return None
+        kind, column, offset = source
+        if kind == "waste":
+            return [game["waste"][-1][0]] if game["waste"] else None
+        return [card for card, _face in game["tableau"][column][offset:]]
+
+    st.caption("رتّب الأوراق بالألوان المتبادلة، واجمع الأنواع من الآس إلى الملك.")
+    stock, waste = st.columns(2)
+    if stock.button("سحب من المجموعة (" + str(len(game["stock"])) + ")", key="break_sol_stock"):
+        if game["stock"]:
+            game["waste"].append((game["stock"].pop()[0], True))
+        elif game["waste"]:
+            game["stock"] = [(card, False) for card, _face in reversed(game["waste"])]
+            game["waste"] = []
+        game["selected"] = None
+    if game["waste"]:
+        if waste.button(label(game["waste"][-1][0]), key="break_sol_waste"):
+            game["selected"] = ("waste", None, None)
+    foundation_cols = st.columns(4)
+    for suit, col in zip("♠♥♦♣", foundation_cols):
+        pile = game["foundations"][suit]
+        if col.button(label(pile[-1]) if pile else "A" + suit, key="break_sol_foundation_" + suit):
+            cards = selected_card()
+            if cards and len(cards) == 1 and cards[0][1] == suit:
+                if (not pile and cards[0][0] == 1) or (pile and cards[0][0] == pile[-1][0] + 1):
+                    source = game["selected"]
+                    if source[0] == "waste":
+                        game["waste"].pop()
+                    else:
+                        game["tableau"][source[1]].pop()
+                        if game["tableau"][source[1]]:
+                            top, _ = game["tableau"][source[1]][-1]
+                            game["tableau"][source[1]][-1] = (top, True)
+                    pile.append(cards[0])
+                    game["selected"] = None
+    columns = st.columns(7)
+    for index, pile in enumerate(game["tableau"]):
+        with columns[index]:
+            if st.button("وضع هنا", key="break_sol_target_" + str(index)):
+                cards = selected_card()
+                target = game["tableau"][index]
+                if cards:
+                    first = cards[0]
+                    target_card = target[-1][0] if target and target[-1][1] else None
+                    target_color = target_card[1] in "♥♦" if target_card else None
+                    first_color = first[1] in "♥♦"
+                    valid = ((target_card is None and first[0] == 13) or
+                             (target_card and target_card[0] == first[0] + 1 and target_color != first_color))
+                    source = game["selected"]
+                    if valid and not (source[0] == "tableau" and source[1] == index):
+                        if source[0] == "waste":
+                            target.append((game["waste"].pop()[0], True))
+                        else:
+                            moved = game["tableau"][source[1]][source[2]:]
+                            del game["tableau"][source[1]][source[2]:]
+                            target.extend(moved)
+                            if game["tableau"][source[1]]:
+                                top, _ = game["tableau"][source[1]][-1]
+                                game["tableau"][source[1]][-1] = (top, True)
+                        game["selected"] = None
+            for offset, (card, face_up) in enumerate(pile):
+                name = label(card) if face_up else "🂠"
+                if st.button(name, key=f"break_sol_card_{index}_{offset}"):
+                    game["selected"] = ("tableau", index, offset) if face_up else None
+    if st.button("لعبة جديدة", key="break_sol_reset"):
+        st.session_state.pop(key, None)
+        st.rerun()
+
+
+def _games_section():
+    choices = ["إكس أو", "سودوكو", "الشطرنج", "سوليتير", "الثعبان", "تتريس",
+               "تحدي الذاكرة", "ترتيب الكلمات"]
+    game = st.radio("اللعبة", choices, horizontal=True, key="break_game")
+    if game == "إكس أو":
+        _ttt()
+    elif game == "سودوكو":
+        _sudoku()
+    elif game == "الشطرنج":
+        _chess()
+    elif game == "سوليتير":
+        _solitaire()
+    elif game == "الثعبان":
+        _snake()
+    elif game == "تتريس":
+        _tetris()
+    elif game == "تحدي الذاكرة":
+        _memory()
+    else:
+        _words()
+
+
+def show():
+    if not can_access():
+        st.error("لا تملك صلاحية فتح استراحة شريف.")
+        st.stop()
+    role = st.session_state.get("role", "")
+    _css()
+    st.markdown('<div class="break-head"><h1>☕ استراحة شريف</h1></div>', unsafe_allow_html=True)
+    if role == "Cashier":
+        if st.button("العودة إلى نقطة البيع", key="break_back_top", use_container_width=True):
+            st.session_state["break_show_unlock"] = True
+            st.rerun()
+        if st.session_state.get("break_show_unlock"):
+            _unlock()
+            st.divider()
+    elif st.button("العودة إلى البرنامج", key="break_back_top", use_container_width=True):
+        st.session_state["cashier_break_locked"] = False
+        previous = st.session_state.pop("_cashier_break_return_page", None)
+        if previous:
+            st.session_state["page"] = previous
+        st.rerun()
+
+    try:
+        folders = _media_directories()
+        _open_media_folders(folders)
+    except OSError:
+        st.warning("مجلدات الوسائط غير متاحة.")
+        folders = None
+
+    section = st.radio("القسم", ["الصوتيات", "الصور", "الفيديو", "الألعاب"],
+                       horizontal=True, key="sherif_break_section")
+    if section == "الصوتيات":
+        if folders:
+            _audio_section(folders["audio"])
+        else:
+            _quran_full()
+    elif section == "الصور":
+        if folders:
+            _images_section(folders["images"])
+    elif section == "الفيديو":
+        if folders:
+            _video_section(folders["videos"])
+    else:
+        _games_section()
     st.stop()
