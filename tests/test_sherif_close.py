@@ -2,6 +2,7 @@ import builtins
 import time
 import unittest
 from unittest.mock import patch
+from pathlib import PosixPath
 import central_updater as updater
 
 class CloseTests(unittest.TestCase):
@@ -9,7 +10,7 @@ class CloseTests(unittest.TestCase):
         for name in ('_abuzaid_browser_close_notices','_abuzaid_browser_close_requested','_abuzaid_program_exit_requested'):
             if hasattr(builtins,name): delattr(builtins,name)
     def test_frozen_sherif_starts_update_and_close_monitors(self):
-        with patch.object(updater.os, 'name', 'nt'), patch.object(updater.sys, 'frozen', True, create=True), \
+        with patch.object(updater, 'Path', PosixPath), patch.object(updater.os, 'name', 'nt'), patch.object(updater.sys, 'frozen', True, create=True), \
              patch.object(updater.sys, 'executable', 'C:/app/pos.exe'), \
              patch.object(updater, 'start_sherif_update_service') as update, \
              patch.object(updater, 'start_idle_monitor') as monitor:
