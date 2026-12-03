@@ -9,6 +9,23 @@ import central_updater as u
 
 
 class UpdateIntegrationTests(unittest.TestCase):
+    def test_signed_version_metadata_is_persisted_and_rollback_restores_previous(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            installed = {
+                "version": "1.0.14", "component": "windows", "release_seq": 86,
+                "numbering_epoch": 2, "update_number": 38,
+            }
+            previous = {
+                "version": "1.0.13", "component": "windows", "release_seq": 85,
+                "numbering_epoch": 2, "update_number": 37,
+            }
+            u._write_installed_metadata(root, installed)
+            self.assertEqual(u.version_info(root)["release_seq"], 86)
+            u._write_installed_metadata(root, previous)
+            self.assertEqual(u.version_info(root)["version"], "1.0.13")
+            self.assertEqual(u.version_info(root)["release_seq"], 85)
+
     def tearDown(self):
         if hasattr(builtins, "_sherif_update_service_started"):
             delattr(builtins, "_sherif_update_service_started")
