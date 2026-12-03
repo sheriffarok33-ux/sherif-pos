@@ -40,6 +40,7 @@ def _unlock():
                     and user.get('role') == 'Cashier'):
                 st.session_state['cashier_break_locked'] = False
                 st.session_state.pop('break_show_unlock', None)
+                _clear_break_activity()
                 st.session_state['pos_focus_barcode'] = True
                 st.rerun()
             st.error('كلمة المرور غير صحيحة أو الحساب غير مطابق.')
@@ -402,114 +403,123 @@ def _media_files(folder, extensions):
         return []
 
 
-def _open_media_folders(folders):
-    if st.session_state.get("role") not in ("Super_Admin", "Admin"):
-        return
-    opener = getattr(os, "startfile", None)
-    if opener is None:
-        return
-    for label, key in (("الصوتيات", "audio"), ("الصور", "images"), ("الفيديو", "videos")):
-        if st.button("📂 فتح مجلد " + label, key="break_open_" + key):
-            try:
-                opener(str(folders[key]))
-            except OSError:
-                st.warning("تعذر فتح المجلد.")
+def _display_file_name(path):
+    return Path(path).stem
+
+
+def _media_playlist(files, state_key, key_prefix, page_size=12):
+    names=[path.name for path in files]
+    if not names:return None
+    if st.session_state.get(state_key) not in names:
+        st.session_state[state_key]=names[0]
+    pages=max(1,(len(files)+page_size-1)//page_size)
+    page_key=key_prefix+'_page'
+    page=max(0,min(int(st.session_state.get(page_key,0)),pages-1))
+    if pages>1:
+        st.select_slider('الصفحة',options=list(range(1,pages+1)),value=page+1,
+                         key=page_key+'_select',on_change=lambda:st.session_state.__setitem__(page_key,st.session_state[page_key+'_select']-1))
+        page=int(st.session_state.get(page_key,page))
+    start=page*page_size
+    for offset,path in enumerate(files[start:start+page_size]):
+        index=start+offset
+        cols=st.columns(3)
+        if cols[offset%3].button(_display_file_name(path),key=f'{key_prefix}_file_{index}',use_container_width=True):
+            st.session_state[state_key]=path.name
+            st.session_state['_break_autoplay']=True
+    selected=st.session_state.get(state_key)
+    return next((path for path in files if path.name==selected),files[0])
 
 
 def _next_file(names, state_key, mode, step):
-    current = st.session_state.get(state_key, names[0])
-    index = names.index(current) if current in names else 0
-    st.session_state[state_key] = random.choice(names) if mode == "عشوائي" else names[(index + step) % len(names)]
+    current=st.session_state.get(state_key,names[0])
+    index=names.index(current) if current in names else 0
+    st.session_state[state_key]=random.choice(names) if mode=='عشوائي' else names[(index+step)%len(names)]
+    st.session_state['_break_autoplay']=True
     st.rerun()
 
 
 def _audio_section(folder):
-    if st.button("🔄 تحديث الملفات", key="break_audio_refresh"):
-        st.rerun()
-    files = _media_files(folder, {".mp3", ".wav", ".m4a"})
+    files=_media_files(folder,{'.mp3','.wav','.m4a'})
     if not files:
-        st.info("لا توجد ملفات صوتية.")
-    else:
-        names = [path.name for path in files]
-        key = "break_audio_track"
-        if st.session_state.get(key) not in names:
-            st.session_state[key] = names[0]
-        mode = st.selectbox("ترتيب التشغيل", ["متتابع", "عشوائي"], key="break_audio_mode")
-        selected = st.selectbox("الملف الصوتي", names, key=key)
-        st.audio(str(folder / selected), loop=st.checkbox("تكرار الملف", key="break_audio_repeat"))
-        previous, following, shuffle = st.columns(3)
-        if previous.button("السابق", key="break_audio_prev"):
-            _next_file(names, key, mode, -1)
-        if following.button("التالي", key="break_audio_next"):
-            _next_file(names, key, mode, 1)
-        if shuffle.button("اختيار عشوائي", key="break_audio_random"):
-            st.session_state[key] = random.choice(names)
+        st.info('لا توجد ملفات صوتية.')
+        return
+    selected=_media_playlist(files,'break_audio_track','break_audio')
+    st.subheader(_display_file_name(selected))
+    repeat=st.checkbox('تكرار الملف',key='break_audio_repeat')
+    autoplay=bool(st.session_state.pop('_break_autoplay',False))
+    try:st.audio(str(selected),loop=repeat,autoplay=autoplay)
+    except TypeError:st.audio(str(selected),loop=repeat)
+    mode=st.selectbox('ترتيب التشغيل',['متتابع','عشوائي'],key='break_audio_mode')
+    previous,next_col,random_col=st.columns(3)
+    names=[path.name for path in files]
+    if previous.button('⏮ السابق',key='break_audio_prev',use_container_width=True):_next_file(names,'break_audio_track',mode,-1)
+    if next_col.button('التالي ⏭',key='break_audio_next',use_container_width=True):_next_file(names,'break_audio_track',mode,1)
+    if random_col.button('🔀 عشوائي',key='break_audio_random',use_container_width=True):_next_file(names,'break_audio_track','عشوائي',1)
+
+
+def _open_full_image(path):
+    if not hasattr(st,'dialog'):
+        st.image(str(path),use_container_width=True)
+        return
+    @st.dialog(_display_file_name(path),width='large')
+    def _dialog():
+        st.image(str(path),use_container_width=True)
+        if st.button('إغلاق العرض',key='break_image_full_close'):
             st.rerun()
-    with st.expander("المصحف والأذكار"):
-        _quran_full()
-        st.info("سُبْحَانَ اللَّهِ — الْحَمْدُ لِلَّهِ — اللَّهُ أَكْبَرُ — أَسْتَغْفِرُ اللَّهَ")
+    _dialog()
 
 
 def _images_section(folder):
-    if st.button("🔄 تحديث الملفات", key="break_images_refresh"):
-        st.rerun()
-    files = _media_files(folder, {".jpg", ".jpeg", ".png", ".webp"})
+    files=_media_files(folder,{'.jpg','.jpeg','.png','.webp'})
     if not files:
-        st.info("لا توجد صور.")
+        st.info('لا توجد صور.')
         return
-    names = [path.name for path in files]
-    mode = st.selectbox("العرض", ["يدوي", "متتابع تلقائي", "عشوائي تلقائي"], key="break_images_mode")
-    key = "break_image_index"
-    st.session_state[key] = int(st.session_state.get(key, 0)) % len(files)
-    if mode == "يدوي":
-        left, right = st.columns(2)
-        if left.button("السابق", key="break_image_prev"):
-            st.session_state[key] = (st.session_state[key] - 1) % len(files)
-        if right.button("التالي", key="break_image_next"):
-            st.session_state[key] = (st.session_state[key] + 1) % len(files)
-        path = files[st.session_state[key]]
-        st.image(str(path), caption=path.name, use_container_width=True)
-        return
-    delay = st.slider("مدة العرض بالثواني", 2, 30, 5, key="break_image_delay")
-    if not hasattr(st, "fragment"):
-        path = files[st.session_state[key]]
-        st.image(str(path), caption=path.name, use_container_width=True)
-        return
-
-    @st.fragment(run_every=delay)
-    def _slideshow():
-        index = int(st.session_state.get(key, 0)) % len(files)
-        path = files[index]
-        st.image(str(path), caption=path.name, use_container_width=True)
-        if mode == "عشوائي تلقائي":
-            choices = [value for value in range(len(files)) if value != index]
-            st.session_state[key] = random.choice(choices) if choices else index
-        else:
-            st.session_state[key] = (index + 1) % len(files)
-
-    _slideshow()
+    selected=_media_playlist(files,'break_image_file','break_images',page_size=9)
+    mode=st.selectbox('العرض',['يدوي','شرائح متتابعة','شرائح عشوائية'],key='break_images_mode')
+    delay=st.slider('مدة عرض الصورة بالثواني',2,30,5,key='break_image_delay') if mode!='يدوي' else None
+    names=[path.name for path in files]
+    key='break_image_file'
+    if mode=='يدوي':
+        left,right=st.columns(2)
+        if left.button('⏮ السابقة',key='break_image_prev',use_container_width=True):_next_file(names,key,'متتابع',-1)
+        if right.button('التالية ⏭',key='break_image_next',use_container_width=True):_next_file(names,key,'متتابع',1)
+        selected=next((p for p in files if p.name==st.session_state.get(key)),files[0])
+        st.image(str(selected),caption=_display_file_name(selected),use_container_width=True)
+    elif hasattr(st,'fragment'):
+        @st.fragment(run_every=delay)
+        def _slideshow():
+            index=next((i for i,p in enumerate(files) if p.name==st.session_state.get(key)),0)
+            current=files[index]
+            st.image(str(current),caption=_display_file_name(current),use_container_width=True)
+            if mode=='شرائح عشوائية':
+                choices=[i for i in range(len(files)) if i!=index]
+                index=random.choice(choices) if choices else index
+            else:index=(index+1)%len(files)
+            st.session_state[key]=files[index].name
+        _slideshow()
+    else:
+        st.image(str(selected),caption=_display_file_name(selected),use_container_width=True)
+    if st.button('⛶ ملء الشاشة',key='break_image_fullscreen',use_container_width=True):
+        current=next((p for p in files if p.name==st.session_state.get(key)),selected)
+        _open_full_image(current)
 
 
 def _video_section(folder):
-    if st.button("🔄 تحديث الملفات", key="break_video_refresh"):
-        st.rerun()
-    files = _media_files(folder, {".mp4", ".webm"})
+    files=_media_files(folder,{'.mp4','.webm'})
     if not files:
-        st.info("لا توجد ملفات فيديو.")
+        st.info('لا توجد ملفات فيديو.')
         return
-    names = [path.name for path in files]
-    key = "break_video_file"
-    if st.session_state.get(key) not in names:
-        st.session_state[key] = names[0]
-    mode = st.selectbox("ترتيب التشغيل", ["متتابع", "عشوائي"], key="break_video_mode")
-    selected = st.selectbox("الفيديو", names, key=key)
-    st.video(str(folder / selected), loop=st.checkbox("تكرار الفيديو", key="break_video_repeat"))
-    previous, following = st.columns(2)
-    if previous.button("السابق", key="break_video_prev"):
-        _next_file(names, key, mode, -1)
-    if following.button("التالي", key="break_video_next"):
-        _next_file(names, key, mode, 1)
-
+    selected=_media_playlist(files,'break_video_file','break_video')
+    st.subheader(_display_file_name(selected))
+    repeat=st.checkbox('تكرار الفيديو',key='break_video_repeat')
+    autoplay=bool(st.session_state.pop('_break_autoplay',False))
+    try:st.video(str(selected),loop=repeat,autoplay=autoplay)
+    except TypeError:st.video(str(selected),loop=repeat)
+    mode=st.selectbox('ترتيب التشغيل',['متتابع','عشوائي'],key='break_video_mode')
+    previous,next_col=st.columns(2)
+    names=[path.name for path in files]
+    if previous.button('⏮ السابق',key='break_video_prev',use_container_width=True):_next_file(names,'break_video_file',mode,-1)
+    if next_col.button('التالي ⏭',key='break_video_next',use_container_width=True):_next_file(names,'break_video_file',mode,1)
 
 def _snake():
     size = 8
@@ -709,68 +719,75 @@ def _solitaire():
 
 
 def _games_section():
-    choices = ["إكس أو", "سودوكو", "الشطرنج", "سوليتير", "الثعبان", "تتريس",
-               "تحدي الذاكرة", "ترتيب الكلمات"]
-    game = st.radio("اللعبة", choices, horizontal=True, key="break_game")
-    if game == "إكس أو":
-        _ttt()
-    elif game == "سودوكو":
-        _sudoku()
-    elif game == "الشطرنج":
-        _chess()
-    elif game == "سوليتير":
-        _solitaire()
-    elif game == "الثعبان":
-        _snake()
-    elif game == "تتريس":
-        _tetris()
-    elif game == "تحدي الذاكرة":
-        _memory()
-    else:
-        _words()
+    games=[('⭕','إكس أو'),('🔢','سودوكو'),('♟️','الشطرنج'),('🃏','سوليتير'),
+           ('🐍','الثعبان'),('🧱','تتريس'),('🧠','تحدي الذاكرة'),('🔤','ترتيب الكلمات')]
+    selected=st.session_state.get('break_game','إكس أو')
+    columns=st.columns(4)
+    for index,(icon,name) in enumerate(games):
+        if columns[index%4].button(icon+'\n'+name,key='break_game_pick_'+str(index),use_container_width=True):
+            st.session_state['break_game']=name
+            selected=name
+    st.subheader(selected)
+    if selected=='إكس أو':_ttt()
+    elif selected=='سودوكو':_sudoku()
+    elif selected=='الشطرنج':_chess()
+    elif selected=='سوليتير':_solitaire()
+    elif selected=='الثعبان':_snake()
+    elif selected=='تتريس':_tetris()
+    elif selected=='تحدي الذاكرة':_memory()
+    else:_words()
 
+
+def _clear_break_activity():
+    for key in list(st.session_state):
+        if key.startswith(('break_','sherif_break_','_break_')):
+            st.session_state.pop(key,None)
 
 def show():
     if not can_access():
-        st.error("لا تملك صلاحية فتح استراحة شريف.")
+        st.error('لا تملك صلاحية فتح استراحة شريف.')
         st.stop()
-    role = st.session_state.get("role", "")
+    role=st.session_state.get('role','')
     _css()
-    st.markdown('<div class="break-head"><h1>☕ استراحة شريف</h1></div>', unsafe_allow_html=True)
-    if role == "Cashier":
-        if st.button("العودة إلى نقطة البيع", key="break_back_top", use_container_width=True):
-            st.session_state["break_show_unlock"] = True
+    st.markdown('<div class="break-head"><h1>☕ استراحة شريف</h1></div>',unsafe_allow_html=True)
+    if role=='Cashier':
+        if st.button('العودة إلى نقطة البيع',key='break_back_top',use_container_width=True):
+            for key in list(st.session_state):
+                if key.startswith(('break_','_break_','sherif_break_')) and key!='break_show_unlock':st.session_state.pop(key,None)
+            st.session_state['break_show_unlock']=True
             st.rerun()
-        if st.session_state.get("break_show_unlock"):
+        if st.session_state.get('break_show_unlock'):
             _unlock()
-            st.divider()
-    elif st.button("العودة إلى البرنامج", key="break_back_top", use_container_width=True):
-        st.session_state["cashier_break_locked"] = False
-        previous = st.session_state.pop("_cashier_break_return_page", None)
-        if previous:
-            st.session_state["page"] = previous
+            st.stop()
+    elif st.button('العودة إلى البرنامج',key='break_back_top',use_container_width=True):
+        previous=st.session_state.pop('_cashier_break_return_page',None)
+        st.session_state['cashier_break_locked']=False
+        _clear_break_activity()
+        if previous:st.session_state['page']=previous
         st.rerun()
 
-    try:
-        folders = _media_directories()
-        _open_media_folders(folders)
+    try:folders=_media_directories()
     except OSError:
-        st.warning("مجلدات الوسائط غير متاحة.")
-        folders = None
-
-    section = st.radio("القسم", ["الصوتيات", "الصور", "الفيديو", "الألعاب"],
-                       horizontal=True, key="sherif_break_section")
-    if section == "الصوتيات":
-        if folders:
-            _audio_section(folders["audio"])
-        else:
-            _quran_full()
-    elif section == "الصور":
-        if folders:
-            _images_section(folders["images"])
-    elif section == "الفيديو":
-        if folders:
-            _video_section(folders["videos"])
-    else:
-        _games_section()
+        st.warning('مجلدات الوسائط غير متاحة.')
+        folders=None
+    sections=[('🎵','الصوتيات'),('🖼️','الصور'),('🎬','الفيديو'),('🎮','الألعاب')]
+    st.markdown('<style>[data-testid="stMainBlockContainer"]{max-width:100%!important;padding:.5rem 1.2rem 1.5rem!important}.break-head{padding:10px 18px!important;margin-bottom:8px}.break-head h1{margin:0!important}.stApp [data-testid="stHorizontalBlock"] [data-testid="stButton"] button{min-height:58px!important;font-size:19px!important;font-weight:900!important}</style>',unsafe_allow_html=True)
+    columns=st.columns(4)
+    current=st.session_state.setdefault('sherif_break_section','الصوتيات')
+    for index,(icon,label) in enumerate(sections):
+        if columns[index].button(icon+'  '+label,key='sherif_break_section_'+str(index),use_container_width=True):
+            st.session_state['sherif_break_section']=label
+            st.session_state.pop('_break_autoplay',None)
+            st.rerun()
+    section=st.session_state.get('sherif_break_section',current)
+    if section=='الصوتيات':
+        if folders:_audio_section(folders['audio'])
+        else:st.info('مجلد الصوتيات غير متاح.')
+    elif section=='الصور':
+        if folders:_images_section(folders['images'])
+        else:st.info('مجلد الصور غير متاح.')
+    elif section=='الفيديو':
+        if folders:_video_section(folders['videos'])
+        else:st.info('مجلد الفيديو غير متاح.')
+    else:_games_section()
     st.stop()

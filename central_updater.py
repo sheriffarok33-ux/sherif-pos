@@ -92,10 +92,66 @@ def _write_installed_metadata(root, manifest):
     from release_info import release_metadata
     if manifest.get("component") != "windows":
         raise ValueError("Only a verified Windows release can set installed version metadata")
-    keys = ("version", "component", "release_seq", "numbering_epoch", "update_number")
+    keys = ("version", "component", "release_seq")
     metadata = release_metadata({key: manifest[key] for key in keys})
     atomic_json(Path(root) / "APP_VERSION.json", metadata)
     return metadata
+
+
+def provision_signed_update_worker(root=ROOT):
+    """Install only the worker embedded in the currently verified application."""
+    if os.name != "nt" or not getattr(sys, "frozen", False) or Path(sys.executable).name.casefold() != "pos.exe":
+        return False
+    bundle = Path(getattr(sys, "_MEIPASS", "")) / "update-worker"
+    descriptor = read_json(bundle / "manifest.json")
+    source = bundle / "sherif_update_worker.exe"
+    expected, size = descriptor.get("sha256"), descriptor.get("size")
+    if (not re.fullmatch(r"[a-f0-9]{64}", str(expected)) or type(size) is not int
+            or size <= 0 or size > 64 * 1024 * 1024 or not source.is_file()):
+        raise ValueError("Embedded update worker descriptor is invalid")
+    identity = version_info(root)
+    if descriptor.get("release_seq") != identity["release_seq"] or descriptor.get("version") != identity["version"]:
+        raise ValueError("Embedded worker release does not match the installed app")
+    target = checked_path(root, "SHERIF_update_worker.exe")
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == expected:
+        return False
+    content = source.read_bytes()
+    if len(content) != size or not content.startswith(b"MZ") or hashlib.sha256(content).hexdigest() != expected:
+        raise ValueError("Embedded update worker integrity check failed")
+    keys = read_json(checked_path(root, "update_public_keys.json"))
+    envelope = read_json(checked_path(root, ".updates/sherif/last-good-envelope.json"))
+    manifest = verify_envelope(envelope, keys)
+    approved = manifest.get("approved_worker_host_sha256")
+    if (manifest.get("component") != "windows" or manifest.get("release_seq") != identity["release_seq"]
+            or not isinstance(approved, list) or expected not in approved):
+        raise ValueError("Embedded worker is not authorized by the installed signed release")
+    stage = checked_path(root, ".updates/sherif/worker-bootstrap.exe")
+    stage.parent.mkdir(parents=True, exist_ok=True)
+    with stage.open("wb") as output:
+        output.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+    if hashlib.sha256(stage.read_bytes()).hexdigest() != expected:
+        stage.unlink(missing_ok=True)
+        raise ValueError("Staged update worker integrity check failed")
+    def install_when_worker_exits():
+        for _ in range(120):
+            try:
+                if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == expected:
+                    stage.unlink(missing_ok=True)
+                    return
+                os.replace(stage, target)
+                if hashlib.sha256(target.read_bytes()).hexdigest() == expected:
+                    return
+                raise ValueError("Installed update worker integrity check failed")
+            except PermissionError:
+                time.sleep(1)
+            except OSError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 33):
+                    return
+                time.sleep(1)
+    threading.Thread(target=install_when_worker_exits, name="sherif-worker-provision", daemon=True).start()
+    return True
 
 
 def verify_envelope(envelope, keys):

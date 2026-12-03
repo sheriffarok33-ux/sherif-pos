@@ -99,6 +99,10 @@ def run_after_safe_exit(root, owner_pid, ticket, timeout=120):
             or info.get('clean_exit') is not True or info.get('restart') is not True
             or set(info)!={'pid','action','clean_exit','restart'}):
         raise ValueError('Safe exit was not confirmed')
+    # The WebView/server child can outlive the guarded parent briefly.
+    # Do not replace pos.exe until every installed image has exited.
+    while updater.installed_pos_image_present(root, 'pos.exe'):
+        time.sleep(0.25)
     return run(root)
 
 

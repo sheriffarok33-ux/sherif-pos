@@ -1,8 +1,13 @@
 from sherif_network import server_enabled
 import sys as _sherif_sys
 from pathlib import Path as _SherifPath
-from central_updater import start_update_service, start_sherif_update_service, mark_update_healthy, show_update_status
+from central_updater import start_update_service, start_sherif_update_service, mark_update_healthy, show_update_status, provision_signed_update_worker
 _sherif_install_root = (_SherifPath(_sherif_sys.executable).resolve().parent if getattr(_sherif_sys, 'frozen', False) else _SherifPath(__file__).resolve().parent)
+try:
+    provision_signed_update_worker(_sherif_install_root)
+except Exception:
+    import logging
+    logging.getLogger('sherif.updater').exception('Signed worker provisioning deferred')
 if server_enabled(): start_update_service(_sherif_install_root)
 try:
     start_sherif_update_service(_sherif_install_root)
@@ -119,7 +124,9 @@ st.markdown("""
         background: linear-gradient(135deg, #0284c7, #0369a1); border: none;
         box-shadow: 0 3px 6px rgba(0,0,0,0.15); font-size: 18px !important;
     }
-    div.stButton > button:hover { background: linear-gradient(135deg, #0369a1, #075985); transform: translateY(-2px); }
+    div.stButton > button:not(:disabled) { opacity:1 !important; filter:none !important; pointer-events:auto !important; }
+    div.stButton > button:disabled { opacity:.55 !important; cursor:not-allowed !important; filter:grayscale(.3); }
+    div.stButton > button:hover:not(:disabled) { background: linear-gradient(135deg, #0369a1, #075985); transform: translateY(-2px); }
     
     [data-testid="stSidebar"] { background-color: #0f172a; }
     [data-testid="stSidebar"] *, [data-testid="stSidebar"] span, [data-testid="stSidebar"] p { color: #ffffff !important; font-size: 17px !important; }
@@ -1493,7 +1500,8 @@ def _abuzaid_server_reachable():
 
 def _show_branch_connection_status():
     if not server_enabled():
-        st.sidebar.info('المزامنة غير مهيأة.')
+        message='تشغيل مستقل — البيانات محفوظة محليًا.' if os.name=='nt' else 'البيانات المركزية غير متاحة؛ العمل المحلي مستمر.'
+        st.sidebar.info(message)
         return
     if st.session_state.get('role') not in ('Super_Admin','Admin'):
         from auto_sync import auto_sync_status

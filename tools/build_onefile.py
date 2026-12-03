@@ -9,6 +9,16 @@ METADATA=Path(os.environ.get('SHERIF_BUILD_METADATA',str(ROOT/'APP_VERSION.json'
 DIST=Path(os.environ.get('SHERIF_BUILD_DIST',str(STAGE/'frozen'))).resolve()
 if METADATA.name!='APP_VERSION.json' or not METADATA.is_file():raise ValueError('A valid APP_VERSION.json build input is required')
 TOOL=Path(os.environ.get('SHERIF_BUILD_TOOL_ROOT',sysconfig.get_path('purelib'))).resolve()
+worker_path=Path(os.environ['SHERIF_WORKER_EXE']).resolve() if os.environ.get('SHERIF_WORKER_EXE') else None
+worker_manifest=None
+if worker_path and worker_path.is_file():
+ worker_data=worker_path.read_bytes()
+ if not worker_data.startswith(b'MZ'):raise ValueError('Update worker is not a Windows executable')
+ version=json.loads(METADATA.read_text(encoding='utf-8-sig'))
+ worker_manifest=STAGE/'update-worker-manifest.json'
+ worker_manifest.write_text(json.dumps({'version':version['version'],'release_seq':version['release_seq'],'size':len(worker_data),'sha256':hashlib.sha256(worker_data).hexdigest()},separators=(',',':')),encoding='utf-8')
+elif os.environ.get('SHERIF_REQUIRE_UPDATE_WORKER')=='1':
+ raise ValueError('Official Windows build requires a worker EXE to embed')
 from Cython.Build import cythonize
 for sub in ('src','generated','compiled','logs','zig_cache','zig_local'):(STAGE/sub).mkdir(parents=True,exist_ok=True)
 required=('main.py','central_updater.py','offline_store.py','views/pos.py','APP_VERSION.json')
@@ -158,6 +168,9 @@ except Exception:
 '''
 (STAGE/'launcher.py').write_text(launcher,encoding='utf-8')
 deps=Path(sysconfig.get_path('purelib'))
+worker_datas=[]
+if worker_path and worker_manifest:
+ worker_datas=[(str(worker_path),'update-worker'),(str(worker_manifest),'update-worker')]
 spec=f'''from PyInstaller.utils.hooks import collect_data_files,copy_metadata
 from pathlib import Path
 STAGE=Path({str(STAGE)!r})
@@ -166,7 +179,7 @@ import sys
 sys.path.insert(0,{str(deps)!r})
 sys.path.insert(0,{str(ROOT/'_BUILD_DEPS'/'webview')!r})
 binaries=[(str(p),str(p.parent.relative_to(STAGE/'compiled'))) for p in (STAGE/'compiled').rglob('*.pyd')]
-a=Analysis([{str(STAGE/'launcher.py')!r}],pathex=[{str(deps)!r},{str(ROOT/'_BUILD_DEPS'/'webview')!r}],binaries=binaries,datas=[d for d in ([({str(METADATA)!r},'.')]+collect_data_files('streamlit')+copy_metadata('streamlit')+copy_metadata('altair')+collect_data_files('barcode')+copy_metadata('python-barcode')+collect_data_files('webview')+copy_metadata('pywebview')) if Path(d[0]).suffix.casefold() not in {'.py','.pyw','.pyx','.pyi'}],hiddenimports=['webview','webview.event','webview.platforms.winforms','webview.platforms.edgechromium','clr','clr_loader','pythonnet','bottle','proxy_tools','streamlit.web.bootstrap','streamlit.runtime.scriptrunner.magic_funcs','psycopg2.pool','cryptography.hazmat.primitives.serialization','cryptography.hazmat.primitives.asymmetric.ed25519','barcode.codex','barcode.charsets.code128','PIL.ImageFont','PIL.ImageDraw','sqlite3','ssl','msvcrt','pandas','numpy','openpyxl','qrcode','requests','bcrypt','reportlab'],excludes=['views','main','offline_store','branch_auth','auto_sync','Cython','Cython.Compiler','cython'],noarchive=False)
+a=Analysis([{str(STAGE/'launcher.py')!r}],pathex=[{str(deps)!r},{str(ROOT/'_BUILD_DEPS'/'webview')!r}],binaries=binaries,datas=[d for d in ([({str(METADATA)!r},'.')]+{worker_datas!r}+collect_data_files('streamlit')+copy_metadata('streamlit')+copy_metadata('altair')+collect_data_files('barcode')+copy_metadata('python-barcode')+collect_data_files('webview')+copy_metadata('pywebview')) if Path(d[0]).suffix.casefold() not in {'.py','.pyw','.pyx','.pyi'}],hiddenimports=['webview','webview.event','webview.platforms.winforms','webview.platforms.edgechromium','clr','clr_loader','pythonnet','bottle','proxy_tools','streamlit.web.bootstrap','streamlit.runtime.scriptrunner.magic_funcs','psycopg2.pool','cryptography.hazmat.primitives.serialization','cryptography.hazmat.primitives.asymmetric.ed25519','barcode.codex','barcode.charsets.code128','PIL.ImageFont','PIL.ImageDraw','sqlite3','ssl','msvcrt','pandas','numpy','openpyxl','qrcode','requests','bcrypt','reportlab'],excludes=['views','main','offline_store','branch_auth','auto_sync','Cython','Cython.Compiler','cython'],noarchive=False)
 a.datas=[entry for entry in a.datas if not entry[0].casefold().endswith(('.py','.pyw','.pyx','.pyi'))]
 pyz=PYZ(a.pure)
 exe=EXE(pyz,a.scripts,a.binaries,a.datas,[],name='pos',debug=False,strip=False,upx=False,console=False)

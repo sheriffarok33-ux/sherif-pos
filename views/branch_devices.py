@@ -2,19 +2,94 @@
 _PAGE_ERROR_UI_REVISION = 60
 from views.page_guard import show_operation_error
 import os
+from concurrent.futures import Future
+import threading
 import streamlit as st
+
+_DEVICE_REGISTRY_FUTURE_KEY = '_branch_device_registry_future'
+
+def _fetch_windows_registry():
+    from branch_auth import admin_device_registry, setup_branches
+    return admin_device_registry(), setup_branches()
+
+def _pending_registry_notice():
+    future = st.session_state.get(_DEVICE_REGISTRY_FUTURE_KEY)
+    if future is None or future.done():
+        st.rerun()
+    st.caption('جار تحميل بيانات الأجهزة…')
+
+if hasattr(st, 'fragment'):
+    _pending_registry_notice = st.fragment(run_every='1s')(_pending_registry_notice)
+
+def _windows_registry_or_pending():
+    if st.button('تحديث قائمة الأجهزة', key='branch_device_registry_refresh'):
+        st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY, None)
+    future = st.session_state.get(_DEVICE_REGISTRY_FUTURE_KEY)
+    if future is None:
+        future = Future()
+        st.session_state[_DEVICE_REGISTRY_FUTURE_KEY] = future
+        def load_registry():
+            try:
+                future.set_result(_fetch_windows_registry())
+            except BaseException as error:
+                future.set_exception(error)
+        threading.Thread(target=load_registry, name='sherif-device-registry', daemon=True).start()
+    if not future.done():
+        st.info('جار تحميل بيانات الأجهزة. يمكنك متابعة العمل.')
+        if hasattr(st, 'fragment'):
+            _pending_registry_notice()
+        else:
+            st.button('إعادة عرض القائمة', key='branch_device_registry_poll')
+        st.stop()
+    try:
+        return future.result()
+    except Exception as error:
+        st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY, None)
+        show_operation_error(error, announce=True, context='views/branch_devices.py:registry')
+        return None
 
 def show_page():
     from views.dashboard import _validated_role
     if _validated_role() not in ('Super_Admin','Admin','Manager'):st.error('هذه الشاشة متاحة للإدارة المخولة فقط');return
     st.title('إدارة أجهزة الفروع')
+    from sherif_network import server_enabled
+    if os.name == 'nt' and (not server_enabled() or st.session_state.get('connection_mode') != 'online'):
+        from branch_auth import local_device_info
+        from offline_store import get_local_connection
+        info = local_device_info()
+        branch_id = info.get('bound_branch_id')
+        branch_name = 'غير محدد'
+        if branch_id is not None:
+            local_conn = get_local_connection(queue_writes=False)
+            try:
+                row = local_conn.execute('SELECT branch_name FROM branches WHERE id=?', (int(branch_id),)).fetchone()
+                if row:
+                    branch_name = str(row[0])
+            finally:
+                local_conn.close()
+        st.caption('تشغيل مستقل — بيانات الجهاز محلية')
+        cols = st.columns(3)
+        cols[0].metric('الفرع', branch_name)
+        cols[1].metric('رقم الجهاز', str(info.get('device_number') or '—'))
+        cols[2].metric('هوية الجهاز', str(info.get('bound_device_id') or 'غير مجهزة'))
+        st.info('إدارة التسجيل المركزي غير متاحة الآن. بيانات الجهاز محفوظة محليًا؛ إدارة الفروع من شاشة الفروع.') if server_enabled() else st.info('التسجيل المركزي غير مهيأ. إدارة الفروع المحلية متاحة من شاشة الفروع.')
+        if st.button('فتح إدارة الفروع المحلية', key='device_admin_open_local_branches', use_container_width=True):
+            st.session_state['page'] = '🏢 إدارة الفروع'
+            st.rerun()
+        if st.button('تجهيز هذا الجهاز محليًا', key='device_admin_open_local_setup', use_container_width=True):
+            st.session_state['page'] = '__WORKSTATION_SETUP__'
+            st.rerun()
+        return
     from views.update_distribution import render_distribution
     render_distribution()
     actor=st.session_state.get('user_id');conn=None
     try:
         if os.name=='nt':
-            from branch_auth import admin_device_registry,setup_branches,admin_request_device_change,admin_cancel_device_change,admin_request_device_action,admin_prepare_device
-            registry=admin_device_registry();branches=setup_branches()
+            from branch_auth import admin_request_device_change,admin_cancel_device_change,admin_request_device_action,admin_prepare_device
+            loaded = _windows_registry_or_pending()
+            if loaded is None:
+                return
+            registry, branches = loaded
             save=admin_request_device_change;cancel=admin_cancel_device_change;action_request=admin_request_device_action;add=admin_prepare_device
         else:
             from database import get_db_connection

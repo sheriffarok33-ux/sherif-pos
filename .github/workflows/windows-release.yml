@@ -94,14 +94,6 @@ jobs:
           "SHERIF_VERSION=$($meta.version)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           "SHERIF_RELEASE_SEQ=$($meta.release_seq)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Build pos.exe from the current onefile source
-        shell: pwsh
-        run: |
-          $env:SHERIF_BUILD_STAGE = Join-Path $PWD 'build/app_stage'
-          $env:SHERIF_BUILD_DIST = Join-Path $PWD 'build/pos_dist'
-          python tools/build_onefile.py
-          if ($LASTEXITCODE -ne 0) { throw 'SHERIF pos.exe build failed.' }
-
       - name: Build isolated update worker
         shell: pwsh
         run: |
@@ -110,6 +102,16 @@ jobs:
             --distpath build/worker_dist --workpath build/worker_work --specpath build/worker_spec `
             tools/sherif_update_worker.py
           if ($LASTEXITCODE -ne 0) { throw 'SHERIF updater worker build failed.' }
+
+      - name: Build pos.exe with signed worker bootstrap
+        shell: pwsh
+        run: |
+          $env:SHERIF_BUILD_STAGE = Join-Path $PWD 'build/app_stage'
+          $env:SHERIF_BUILD_DIST = Join-Path $PWD 'build/pos_dist'
+          $env:SHERIF_WORKER_EXE = Join-Path $PWD 'build/worker_dist/sherif_update_worker.exe'
+          $env:SHERIF_REQUIRE_UPDATE_WORKER = '1'
+          python tools/build_onefile.py
+          if ($LASTEXITCODE -ne 0) { throw 'SHERIF pos.exe build failed.' }
 
       - name: Check packaged files
         shell: pwsh
