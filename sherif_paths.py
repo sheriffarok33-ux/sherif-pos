@@ -4,20 +4,29 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
 
-def data_dir():
+def data_dir(root=None):
     value=os.environ.get('SHERIF_DATA_DIR')
-    return Path(value).resolve() if value else ROOT
+    requested=Path(root).resolve() if root is not None else ROOT
+    if value and (root is None or requested == ROOT):
+        return Path(value).resolve()
+    return requested
 
-def local_db():
-    if not os.environ.get('SHERIF_DATA_DIR'):
-        return data_dir()/'abu_zaid_local.db'
-    marker=data_dir()/'local_database.txt'
+def local_db(root=None):
+    """Use SHERIF naming for new installs while preserving an existing database binding."""
+    base=data_dir(root)
+    marker=base/'local_database.txt'
     if marker.is_file():
         name=marker.read_text(encoding='utf-8').strip()
         if not name or Path(name).name != name or not name.endswith('.db'):
             raise ValueError('Invalid local database binding')
-        return data_dir()/name
-    return data_dir()/'sherif_local.db'
+        return base/name
+    sherif=base/'sherif_local.db'
+    historic=base/'abu_zaid_local.db'
+    if sherif.is_file():
+        return sherif
+    if historic.is_file():
+        return historic
+    return sherif
 
 
 def reserve_company_db(company):

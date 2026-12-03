@@ -265,7 +265,7 @@ st.markdown(
     [data-testid="stSidebar"] .stButton > button:hover {{
         background: {appearance['button_color']} !important;
     }}
-    /* Abu Zaid cashier palette: burgundy main buttons; sidebar unchanged. */
+    /* SHERIF cashier palette: burgundy main buttons; sidebar unchanged. */
     [data-testid="stMain"] div.stButton > button,
     [data-testid="stAppViewContainer"] section.main div.stButton > button {{
         background: #990b12 !important;
@@ -953,7 +953,7 @@ def check_user_permission(menu_name):
     if role == "Cashier": return menu_name in ("🛒 نقطة البيع (POS)","🤖 المساعد الذكي AI")
     return False
 
-# --- بوابة الدخول: تصميم أبو زيد لنسخة Windows (بدون تغيير المصادقة) ---
+# --- بوابة دخول SHERIF في Windows (دون تغيير المصادقة) ---
 # A fresh or partially prepared device always owns an online-only setup login.
 if not _workstation_info():
     if not server_enabled():
@@ -1493,7 +1493,7 @@ st.sidebar.markdown("---")
 
 # Real server reachability is separate from authenticated login and sync status.
 @st.cache_data(ttl=20, show_spinner=False)
-def _abuzaid_server_reachable():
+def _server_reachable():
     from auto_sync import auto_sync_status
     return bool(auto_sync_status().get('server_reachable'))
 
@@ -1529,7 +1529,7 @@ def _show_branch_connection_status():
                 else:
                     st.sidebar.info('تم طلب المزامنة؛ ستُستكمل تلقائيًا عند توفر الاتصال. يمكنك متابعة البيع.')
         return
-    reachable = _abuzaid_server_reachable()
+    reachable = _server_reachable()
     if reachable:
         st.sidebar.success("🟢 السيرفر: متصل (Online)")
     else:

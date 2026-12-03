@@ -1,4 +1,4 @@
-"""Abu Zaid signed, data-preserving updater. Standard library only.
+"""SHERIF signed, data-preserving updater. Standard library only.
 Trust anchor is provisioned offline; this module cannot update itself.
 Signature: RSASSA-PKCS1-v1_5/SHA-256, RFC 8017, minimum RSA 3072 bits.
 """
@@ -931,11 +931,8 @@ def mark_update_healthy(root=ROOT):
 
 
 def _local_db_for(root):
-    import os
-    if os.environ.get('SHERIF_DATA_DIR') and Path(root).resolve()==ROOT.resolve():
-        from sherif_paths import local_db
-        return local_db()
-    return Path(root)/'abu_zaid_local.db'
+    from sherif_paths import local_db
+    return local_db(root)
 
 
 def device_identity(root):
@@ -2017,7 +2014,7 @@ def bootstrap_existing_install(root, expected_device_id):
     """One-time trusted provisioning; never registers a device or opens SQLite for writing."""
     import ast
     root=Path(root).resolve()
-    for name in ('main.py','AbuZaidPOS.exe','abu_zaid_local.db','central_updater.py','update_audit.py','update_public_keys.json','.updates/automatic.json'):
+    for name in ('main.py','AbuZaidPOS.exe','pos.exe','abu_zaid_local.db','sherif_local.db','local_database.txt','central_updater.py','update_audit.py','update_public_keys.json','.updates/automatic.json'):
         checked_path(root,name)
     if Path(sys.executable).resolve()==(root/'AbuZaidUpdater.exe').resolve():
         raise ValueError('Run the first-time installer from the extracted download folder, not inside the application folder')

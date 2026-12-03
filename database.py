@@ -82,7 +82,7 @@ def _get_pool():
             connect_timeout=10,
 
             application_name=(
-                "abu_zaid_pos"
+                "sherif_pos"
             )
         )
 

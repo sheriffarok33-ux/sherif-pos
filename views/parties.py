@@ -160,7 +160,7 @@ def _ensure_treasury_schema(conn):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
-    # أبو زيد يعمل بخزينة مركزية واحدة فقط في المخزن الرئيسي.
+    # يستخدم النظام خزينة مركزية واحدة في المخزن الرئيسي.
     # لا نحذف خزائن الفروع القديمة حفاظاً على التاريخ، بل نعطلها من الاستخدام الجديد.
     row = conn.execute("SELECT id FROM treasuries WHERE treasury_type='company' ORDER BY id LIMIT 1").fetchone()
     if row:

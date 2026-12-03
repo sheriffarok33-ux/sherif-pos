@@ -67,11 +67,8 @@ def database_snapshot(path):
 
 
 def public_identity(root):
-    import os
-    if os.environ.get('SHERIF_DATA_DIR') and Path(root).resolve() == Path(__file__).resolve().parent:
-        from sherif_paths import local_db
-        path = local_db()
-    else: path = Path(root) / 'abu_zaid_local.db'
+    from sherif_paths import local_db
+    path = local_db(root)
     if not path.is_file():
         return {}
     allowed = ('device_id', 'bound_device_id', 'branch_id', 'bound_branch_id', 'device_number',
