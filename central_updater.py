@@ -87,6 +87,15 @@ def version_info(root=ROOT):
     return release_metadata(value)
 
 
+def _write_installed_metadata(root, manifest):
+    """Persist the version authenticated by the signed release envelope."""
+    from release_info import release_metadata
+    keys = ("version", "component", "release_seq", "numbering_epoch", "update_number")
+    metadata = release_metadata({key: manifest[key] for key in keys})
+    atomic_json(Path(root) / "APP_VERSION.json", metadata)
+    return metadata
+
+
 def verify_envelope(envelope, keys):
     payload = base64.b64decode(envelope["payload"], validate=True)
     signature = base64.b64decode(envelope["signature"], validate=True)
@@ -758,6 +767,7 @@ def _recover_sherif_update(root):
     if not journal_path.is_file():return False
     keys=read_json(checked_path(root,'update_public_keys.json'))
     journal=read_json(journal_path);content=_sherif_verified_original(root,journal,keys)
+    previous_manifest=verify_envelope(journal.get('previous_envelope',{}),keys)
     if installed_pos_image_present(root,'pos.exe'):raise RuntimeError('SHERIF is still running')
     target=checked_path(root,'pos.exe');assert_replaceable(target)
     current_hash=hashlib.sha256(target.read_bytes()).hexdigest()
@@ -765,7 +775,9 @@ def _recover_sherif_update(root):
         raise ValueError('Installed executable changed; refusing rollback')
     temp=checked_path(root,'.updates/sherif/rollback.tmp')
     with temp.open('wb') as f:f.write(content);f.flush();os.fsync(f.fileno())
-    os.replace(temp,target);journal_path.unlink()
+    os.replace(temp,target)
+    _write_installed_metadata(root,previous_manifest)
+    journal_path.unlink()
     return True
 
 
@@ -810,6 +822,7 @@ def _install_sherif_candidate(root, package, envelope, previous_envelope, curren
         with temp.open('wb') as f:f.write(content);f.flush();os.fsync(f.fileno())
         if installed_pos_image_present(root,'pos.exe'):raise RuntimeError('SHERIF started during update')
         assert_replaceable(target);os.replace(temp,target)
+        _write_installed_metadata(root,manifest)
     except BaseException:
         _recover_sherif_update(root)
         raise
