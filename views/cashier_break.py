@@ -544,44 +544,66 @@ def _snake():
 
 def _tetris():
     width, height = 8, 12
-    game = st.session_state.setdefault("break_tetris", {"board": [[0] * width for _ in range(height)], "piece": 0})
+    game = st.session_state.setdefault("break_tetris", {
+        "board": [[0] * width for _ in range(height)], "piece": 0, "rotation": 0,
+    })
     shapes = [
         [(0, 0), (1, 0), (0, 1), (1, 1)],
         [(0, 0), (1, 0), (2, 0), (3, 0)],
         [(0, 0), (1, 0), (2, 0), (1, 1)],
     ]
-    piece = shapes[game["piece"] % len(shapes)]
-    xkey = "break_tetris_x"
-    ykey = "break_tetris_y"
-    x = int(st.session_state.get(xkey, 2))
-    y = int(st.session_state.get(ykey, 0))
+    piece = shapes[game["piece"] % len(shapes)][:]
+    for _ in range(game.get("rotation", 0) % 4):
+        piece = [(max(y for _x, y in piece) - y, x) for x, y in piece]
+        min_x, min_y = min(x for x, _y in piece), min(y for _x, y in piece)
+        piece = [(x - min_x, y - min_y) for x, y in piece]
+    max_x = max(dx for dx, _dy in piece)
+    max_y = max(dy for _dx, dy in piece)
+    xkey, ykey = "break_tetris_x", "break_tetris_y"
+    x = min(max(0, int(st.session_state.get(xkey, 2))), width - max_x - 1)
+    y = min(max(0, int(st.session_state.get(ykey, 0))), height - max_y - 1)
+
+    def fits(candidate_x, candidate_y):
+        return all(
+            0 <= candidate_x + dx < width
+            and 0 <= candidate_y + dy < height
+            and not game["board"][candidate_y + dy][candidate_x + dx]
+            for dx, dy in piece
+        )
+
     controls = st.columns(4)
     if controls[0].button("⬅️", key="break_tetris_left"):
         x = max(0, x - 1)
     if controls[1].button("➡️", key="break_tetris_right"):
-        x = min(width - 1, x + 1)
-    if controls[2].button("⤵️", key="break_tetris_down"):
-        y = min(height - 1, y + 1)
-    if controls[3].button("تدوير", key="break_tetris_rotate"):
-        piece = [(dy, dx) for dx, dy in piece]
-    if st.button("إسقاط القطعة", key="break_tetris_drop"):
-        while y < height - 1 and not any(y + dy + 1 >= height or game["board"][y + dy + 1][x + dx]
-                                          for dx, dy in piece):
+        x = min(width - max_x - 1, x + 1)
+    if controls[2].button("⬇️", key="break_tetris_down"):
+        if fits(x, y + 1):
             y += 1
-        for dx, dy in piece:
-            if y + dy < height:
+    if controls[3].button("تدوير", key="break_tetris_rotate"):
+        game["rotation"] = (game.get("rotation", 0) + 1) % 4
+        st.rerun()
+    if st.button("إسقاط القطعة", key="break_tetris_drop"):
+        while fits(x, y + 1):
+            y += 1
+        if fits(x, y):
+            for dx, dy in piece:
                 game["board"][y + dy][x + dx] = 1
-        complete = [row for row in game["board"] if not all(row)]
-        game["board"] = [[0] * width for _ in range(height - len(complete))] + complete
-        game["piece"] += 1
-        x, y = 2, 0
+            complete = [row for row in game["board"] if not all(row)]
+            game["board"] = [[0] * width for _ in range(height - len(complete))] + complete
+            game["piece"] += 1
+            game["rotation"] = 0
+            x, y = 2, 0
+        else:
+            st.warning("انتهت اللعبة.")
     st.session_state[xkey], st.session_state[ykey] = x, y
     visible = [row[:] for row in game["board"]]
-    for dx, dy in piece:
-        if y + dy < height and x + dx < width:
+    if fits(x, y):
+        for dx, dy in piece:
             visible[y + dy][x + dx] = 2
-    st.dataframe([["🟨" if cell == 2 else "🟦" if cell else "·" for cell in row]
-                  for row in visible], hide_index=True, use_container_width=True)
+    st.dataframe(
+        [["🟨" if cell == 2 else "🟦" if cell else "·" for cell in row] for row in visible],
+        hide_index=True, use_container_width=True,
+    )
     if st.button("لعبة جديدة", key="break_tetris_reset"):
         st.session_state.pop("break_tetris", None)
         st.session_state.pop(xkey, None)
