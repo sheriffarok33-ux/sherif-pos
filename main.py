@@ -1549,9 +1549,11 @@ if hasattr(st, "fragment"):
 else:
     _show_branch_connection_status()
 
-# زر الاستراحة للكاشير فقط، أسفل حالة الاتصال والمزامنة.
-if st.session_state.get("role") == "Cashier":
+# استراحة شريف: للكاشير افتراضيًا، وللمستخدمين الآخرين عبر صلاحية فرع صريحة.
+from views.cashier_break import can_access as _can_access_break
+if _can_access_break():
     if st.sidebar.button("☕ استراحة شريف", key="cashier_break_start", use_container_width=True):
+        st.session_state["_cashier_break_return_page"] = st.session_state.get("page")
         st.session_state["cashier_break_locked"] = True
         st.rerun()
 
