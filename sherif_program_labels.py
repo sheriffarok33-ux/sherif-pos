@@ -80,7 +80,7 @@ def _apply_remote(labels,revision):
  finally:c.close()
 
 def _sync_worker():
- global _SYNCING,_LAST_SYNC
+ global _SYNCING
  try:
   from sherif_network import server_enabled
   if not server_enabled():return
