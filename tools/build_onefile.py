@@ -16,6 +16,7 @@ if worker_path and worker_path.is_file():
  if not worker_data.startswith(b'MZ'):raise ValueError('Update worker is not a Windows executable')
  version=json.loads(METADATA.read_text(encoding='utf-8-sig'))
  worker_manifest=STAGE/'update-worker-manifest.json'
+ worker_manifest.parent.mkdir(parents=True,exist_ok=True)
  worker_manifest.write_text(json.dumps({'version':version['version'],'release_seq':version['release_seq'],'size':len(worker_data),'sha256':hashlib.sha256(worker_data).hexdigest()},separators=(',',':')),encoding='utf-8')
 elif os.environ.get('SHERIF_REQUIRE_UPDATE_WORKER')=='1':
  raise ValueError('Official Windows build requires a worker EXE to embed')
