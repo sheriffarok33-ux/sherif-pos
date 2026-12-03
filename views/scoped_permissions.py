@@ -19,6 +19,9 @@ def has_scoped_permission(conn, user_id, branch_id, permission_key):
 # Permission registry shared by the user-management screen and operational views.
 # Grants are additive; existing role permissions remain unchanged.
 PERMISSION_GROUPS = {
+    "الاستراحة": {
+        "استخدام استراحة شريف": "cashier_break_access",
+    },
     "الورديات ونقطة البيع": {
         "السماح بالبيع من شاشة نقاط البيع (POS)": "pos_sell",
         "عرض تقرير الوردية": "shift_view",
