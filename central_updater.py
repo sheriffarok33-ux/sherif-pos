@@ -1320,7 +1320,7 @@ def schedule_after_exit(root, interpreter, action, restart=False, runtime_recove
             lifecycle['worker_globals']['_SCHEDULED'] = True
         return True
 
-def schedule_sherif_after_exit(root):
+def schedule_sherif_after_exit(root, clean_exit=False):
     """Schedule the signed SHERIF worker behind the existing safe-exit gate."""
     global _SCHEDULED
     root=Path(root).resolve()
@@ -1337,7 +1337,7 @@ def schedule_sherif_after_exit(root):
     with _THREAD_LOCK:
         if _SCHEDULED:return False
         ticket=checked_path(root,'.updates/exit-'+str(os.getpid())+'-'+os.urandom(8).hex()+'.json')
-        atomic_json(ticket,{'pid':os.getpid(),'action':'apply','clean_exit':False,'restart':True})
+        atomic_json(ticket,{'pid':os.getpid(),'action':'apply','clean_exit':bool(clean_exit),'restart':True})
         try:
             flags=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP if os.name=='nt' else 0
             process=subprocess.Popen([str(host),'--root',str(root),'--owner-pid',str(os.getpid()),'--exit-ticket',str(ticket)],
@@ -1372,7 +1372,7 @@ def startup_update_handoff(root=ROOT):
                          creationflags=flags)
         return True
     if (stage / 'request.json').is_file() and (stage / 'candidate.zip').is_file():
-        return schedule_sherif_after_exit(root)
+        return schedule_sherif_after_exit(root, clean_exit=True)
     return False
 
 

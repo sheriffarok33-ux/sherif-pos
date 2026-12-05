@@ -101,4 +101,24 @@ class CloseTests(unittest.TestCase):
             builtins._abuzaid_browser_close_requested=False
             builtins._abuzaid_update_quiescing=False
 
+    def test_startup_handoff_schedules_staged_update_before_ui(self):
+        class Entry:
+            def __init__(self, present): self.present=present
+            def is_file(self): return self.present
+        class Stage:
+            def __truediv__(self, name): return Entry(True)
+        def checked(root, relative):
+            if relative == 'SHERIF_update_worker.exe': return Entry(True)
+            if relative == '.updates/sherif/transaction.json': return Entry(False)
+            if relative == '.updates/sherif': return Stage()
+            raise AssertionError(relative)
+        root=PosixPath('/tmp/SHERIF')
+        with patch.object(updater,'Path',PosixPath), patch.object(updater.os,'name','nt'), \
+             patch.object(updater.sys,'frozen',True,create=True), \
+             patch.object(updater.sys,'executable','C:/app/pos.exe'), \
+             patch.object(updater,'checked_path',side_effect=checked), \
+             patch.object(updater,'schedule_sherif_after_exit',return_value=True) as schedule:
+            self.assertTrue(updater.startup_update_handoff(root))
+        schedule.assert_called_once_with(root.resolve(),clean_exit=True)
+
 if __name__=='__main__':unittest.main()
