@@ -1,4 +1,6 @@
 import builtins
+import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -7,7 +9,7 @@ import central_updater as updater
 
 class CloseTests(unittest.TestCase):
     def tearDown(self):
-        for name in ('_abuzaid_browser_close_notices','_abuzaid_browser_close_requested','_abuzaid_program_exit_requested'):
+        for name in ('_abuzaid_browser_close_notices','_abuzaid_browser_close_requested','_abuzaid_program_exit_requested','_abuzaid_explicit_exit_thread','_abuzaid_update_quiescing'):
             if hasattr(builtins,name): delattr(builtins,name)
     def test_frozen_sherif_does_not_start_legacy_update_service(self):
         # pos.exe uses the signed independent SHERIF channel bootstrap in main.py.
@@ -46,4 +48,57 @@ class CloseTests(unittest.TestCase):
              patch.object(updater,'_explicit_exit_ticket'), patch.object(updater,'try_idle_shutdown',return_value=True) as shutdown:
             self.assertTrue(updater.try_browser_close('root',Runtime()))
             shutdown.assert_called_once_with('root',unittest.mock.ANY,explicit=True)
+    def test_saved_draft_and_committed_receipt_do_not_block_explicit_close(self):
+        class Manager:
+            def list_sessions(self):
+                return [type('Info',(),{'session':type('Session',(),{'session_state':{
+                    'cart':[{'id':1}],'pos_success_pending':True,
+                    '_sale_in_progress':False,'_sale_draft_save_failed':False,
+                    '_update_operation_in_progress':False}})()})()]
+        class Runtime:
+            _session_mgr=Manager()
+        class Thread:
+            def __init__(self,*args,**kwargs): self.started=False
+            def is_alive(self): return False
+            def start(self): self.started=True
+        with patch('streamlit.runtime.Runtime.instance',return_value=Runtime()), \\
+             patch.object(updater,'_explicit_exit_ticket'), \\
+             patch.object(updater,'draft_pending',side_effect=AssertionError('persisted draft must not block close')), \\
+             patch.object(updater.threading,'Thread',Thread):
+            self.assertTrue(updater.request_program_exit('root'))
+        self.assertTrue(builtins._abuzaid_browser_close_requested)
+
+    def test_close_does_not_wait_for_background_sync_or_pending_queue(self):
+        class Lock:
+            def acquire(self,blocking=False): return True
+            def release(self): pass
+        class ForbiddenSyncLock:
+            def acquire(self,blocking=False): raise AssertionError('must not wait for sync cycle')
+            def release(self): pass
+        class Manager:
+            def list_sessions(self): return []
+            def list_active_sessions(self): return []
+        class Runtime:
+            _session_mgr=Manager()
+            def stop(self): self.stopped=True
+            stopped=False
+        sync=type('Sync',(),{'_LOCK':Lock(),'_STATUS':{'state':'checking'},'_STOP':threading.Event(),'_PENDING':'pending'})()
+        store=type('Store',(),{'_LOCK':Lock(),'_SYNC_LOCK':ForbiddenSyncLock()})()
+        old_status=dict(updater._STATUS)
+        builtins._abuzaid_program_exit_requested=True
+        builtins._abuzaid_browser_close_requested=True
+        try:
+            with patch.dict(sys.modules,{'auto_sync':sync,'offline_store':store}), \\
+                 patch.object(updater,'session_idle_reason',return_value=None), \\
+                 patch.object(updater,'durable_carts_match',return_value=True), \\
+                 patch.object(updater,'arm_stopped_update_exit'):
+                self.assertTrue(updater.try_idle_shutdown('root',Runtime(),explicit=True))
+            self.assertTrue(sync._STOP.is_set())
+            self.assertIsNone(sync._PENDING)
+        finally:
+            updater._STATUS.clear();updater._STATUS.update(old_status)
+            builtins._abuzaid_program_exit_requested=False
+            builtins._abuzaid_browser_close_requested=False
+            builtins._abuzaid_update_quiescing=False
+
 if __name__=='__main__':unittest.main()

@@ -86,6 +86,17 @@ data.mkdir(parents=True,exist_ok=True)
 os.environ['SHERIF_DATA_DIR']=str(data)
 os.chdir(data)
 sys.path.insert(0,str(Path(sys._MEIPASS)))
+# Apply a verified staged update or recover an interrupted replacement before UI startup.
+try:
+ import central_updater as _sherif_updater
+ _sherif_updater.provision_signed_update_worker(ROOT)
+ if _sherif_updater.startup_update_handoff(ROOT):
+  raise SystemExit(0)
+except SystemExit:
+ raise
+except Exception:
+ import logging
+ logging.getLogger('sherif.updater').exception('Startup update handoff deferred')
 try:
  from streamlit.web import bootstrap
  port=18777

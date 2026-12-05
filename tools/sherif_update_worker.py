@@ -106,15 +106,41 @@ def run_after_safe_exit(root, owner_pid, ticket, timeout=120):
     return run(root)
 
 
+def recover_after_startup_exit(root, owner_pid, timeout=120):
+    'Recover an interrupted signed replacement before the desktop UI starts.'
+    root=Path(root).resolve()
+    if type(owner_pid) is not int or owner_pid<=0:
+        raise ValueError('Invalid startup recovery owner')
+    if not updater.wait_for_update_owner_exit(owner_pid,root,timeout):
+        return {'state':'owner_still_running'}
+    deadline=time.monotonic()+30
+    while updater.installed_pos_image_present(root,'pos.exe') and time.monotonic()<deadline:
+        time.sleep(.25)
+    if updater.installed_pos_image_present(root,'pos.exe'):
+        return {'state':'another_instance_running'}
+    if not updater.recover_sherif_update(root):
+        return {'state':'recovery_not_required'}
+    process=subprocess.Popen([str(root/'pos.exe')],cwd=str(root),stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return {'state':'rolled_back_and_restarted','pid':process.pid}
+
+
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--root',required=True)
     parser.add_argument('--timeout',type=float,default=45)
     parser.add_argument('--owner-pid',type=int)
     parser.add_argument('--exit-ticket')
+    parser.add_argument('--recover-after-startup-exit',action='store_true')
     args=parser.parse_args()
-    if (args.owner_pid is None) != (args.exit_ticket is None):parser.error('owner-pid and exit-ticket are required together')
-    result=run_after_safe_exit(args.root,args.owner_pid,args.exit_ticket) if args.owner_pid is not None else run(args.root,args.timeout)
+    if args.recover_after_startup_exit:
+        if args.owner_pid is None or args.exit_ticket is not None:parser.error('startup recovery requires owner-pid only')
+        result=recover_after_startup_exit(args.root,args.owner_pid)
+    else:
+        if (args.owner_pid is None) != (args.exit_ticket is None):parser.error('owner-pid and exit-ticket are required together')
+        result=run_after_safe_exit(args.root,args.owner_pid,args.exit_ticket) if args.owner_pid is not None else run(args.root,args.timeout)
     print(json.dumps(result,ensure_ascii=False))
 
 

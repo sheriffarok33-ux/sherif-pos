@@ -1355,6 +1355,28 @@ def schedule_sherif_after_exit(root):
         return True
 
 
+def startup_update_handoff(root=ROOT):
+    'Resume a signed staged update or interrupted install before opening the UI.'
+    if os.name != 'nt' or not getattr(sys, 'frozen', False) or Path(sys.executable).name.casefold() != 'pos.exe':
+        return False
+    root = Path(root).resolve()
+    worker = checked_path(root, 'SHERIF_update_worker.exe')
+    if not worker.is_file():
+        return False
+    stage = checked_path(root, '.updates/sherif')
+    if checked_path(root, '.updates/sherif/transaction.json').is_file():
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([str(worker), '--root', str(root), '--owner-pid', str(os.getpid()),
+                          '--recover-after-startup-exit'], cwd=str(root), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                         creationflags=flags)
+        return True
+    if (stage / 'request.json').is_file() and (stage / 'candidate.zip').is_file():
+        return schedule_sherif_after_exit(root)
+    return False
+
+
+
 def request_rollback(root=ROOT):
     root = Path(root)
     last=read_json(root/'.updates/last_good.json')
@@ -1762,11 +1784,11 @@ def try_idle_shutdown(root, runtime, recovery=False, explicit=False):
         sync=sys.modules.get('auto_sync')
         if sync is not None:
             lock=getattr(sync,'_LOCK',None)
-            if lock is None or not lock.acquire(blocking=False):return False
+            if lock is None or not lock.acquire(blocking=False):
+                _STATUS['idle_blocked_by']='shutdown_state_busy';return False
             held.append(lock)
-            if sync._STATUS.get('state')=='checking':
-                _STATUS['idle_blocked_by']='synchronization_running';return False
-        for name in (('_SYNC_LOCK','_LOCK') if store is not None else ()):
+        # Queues are durable in SQLite. Do not wait for HTTP or the serialized sync cycle.
+        for name in (('_LOCK',) if store is not None else ()):
             lock=getattr(store,name,None)
             if lock is None or not lock.acquire(blocking=False):
                 _STATUS['idle_blocked_by']='synchronization_running';return False
@@ -1775,7 +1797,7 @@ def try_idle_shutdown(root, runtime, recovery=False, explicit=False):
             if runtime._session_mgr.list_active_sessions() or not durable_carts_match(root,(installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions())):return False
         elif _SCHEDULED:
             if not durable_carts_match(root,installation_sessions(runtime)):_STATUS['idle_blocked_by']='unpersisted_active_cart';return False
-        elif draft_pending(root):_STATUS['idle_blocked_by']='saved_sale_draft';return False
+        # Durable drafts and queued financial operations survive process restart.
         # Recheck scripts after locking out synchronization; never stop an executing sale.
         if session_idle_reason((installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions()),closing=browser_closing,discard_virtual=explicit,updating=_SCHEDULED):return False
         builtins._abuzaid_update_quiescing=True
@@ -1821,8 +1843,8 @@ def finish_stopped_update(root, runtime):
             lock=getattr(sync,'_LOCK',None)
             if lock is None or not lock.acquire(blocking=False):return False
             held.append(lock)
-            if sync._STATUS.get('state')=='checking' or not sync._STOP.is_set():return False
-        for name in ('_SYNC_LOCK','_LOCK'):
+            if not sync._STOP.is_set():return False
+        for name in ('_LOCK',):
             lock=getattr(store,name,None)
             if lock is None or not lock.acquire(blocking=False):return False
             held.append(lock)
@@ -1830,7 +1852,7 @@ def finish_stopped_update(root, runtime):
             if runtime._session_mgr.list_active_sessions() or not durable_carts_match(root,(installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions())):return False
         elif _SCHEDULED:
             if not durable_carts_match(root,installation_sessions(runtime)):return False
-        elif draft_pending(root):return False
+        # Durable drafts and outbox entries are intentionally preserved.
         if session_idle_reason((installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions()),closing=browser_closing,discard_virtual=bool(getattr(builtins,'_abuzaid_program_exit_requested',False)),updating=_SCHEDULED):return False
         if _SCHEDULED:
             current_ticket=getattr(builtins,'_abuzaid_update_exit_ticket',None)
@@ -2299,25 +2321,31 @@ def request_program_exit(root=ROOT):
     runtime=Runtime.instance()
     for info in runtime._session_mgr.list_sessions():
         state=info.session.session_state
-        flags=('_sale_in_progress','_update_operation_in_progress') if virtual_pos_state(state) else ('cart','pos_success_pending','_sale_in_progress','_sale_draft_save_failed','_update_operation_in_progress')
+        # A committed receipt, durable cart draft, and sync queue are recoverable.
+        # Only an active write or failed draft persistence may block closing.
+        flags=('_sale_in_progress','_sale_draft_save_failed','_update_operation_in_progress')
         for key in flags:
             try:
-                if state[key]:raise ValueError('توجد عملية أو سلة بيع مفتوحة؛ أكملها أولاً. لم يُغلق البرنامج.')
+                if state[key]:raise ValueError('جارٍ حفظ عملية؛ انتظر اكتمال الحفظ ثم أغلق البرنامج.')
             except KeyError:pass
-    if draft_pending(root):raise ValueError('توجد مسودة بيع محفوظة؛ استكملها أو أفرغها صراحةً قبل إغلاق البرنامج.')
     current=getattr(builtins,'_abuzaid_explicit_exit_thread',None)
     if current is not None and current.is_alive():return True
     _explicit_exit_ticket(root)
     builtins._abuzaid_program_exit_requested=True
+    builtins._abuzaid_browser_close_requested=True
     def close_when_safe():
-        # The WebView close event is canceled until Streamlit sessions and the
-        # database are safely stopped. Keep waiting through reconnect/shutdown
-        # latency; the window must not vanish while pos.exe is left behind.
-        while True:
+        # Keep the window visible only while an active script or short local write guard is busy.
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
             try:
                 if try_idle_shutdown(root,runtime,explicit=True):return
             except Exception as exc:_STATUS['shutdown_error_type']=type(exc).__name__
             time.sleep(0.2)
+        builtins._abuzaid_program_exit_requested=False
+        builtins._abuzaid_browser_close_requested=False
+        _STATUS.update(idle_blocked_by='active_operation_timeout')
+        try:report_status(root)
+        except Exception:pass
     current=threading.Thread(target=close_when_safe,name='abuzaid-explicit-exit',daemon=True)
     builtins._abuzaid_explicit_exit_thread=current;current.start()
     return True
