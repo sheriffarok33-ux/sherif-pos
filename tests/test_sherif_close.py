@@ -61,9 +61,9 @@ class CloseTests(unittest.TestCase):
             def __init__(self,*args,**kwargs): self.started=False
             def is_alive(self): return False
             def start(self): self.started=True
-        with patch('streamlit.runtime.Runtime.instance',return_value=Runtime()), \\
-             patch.object(updater,'_explicit_exit_ticket'), \\
-             patch.object(updater,'draft_pending',side_effect=AssertionError('persisted draft must not block close')), \\
+        with patch('streamlit.runtime.Runtime.instance',return_value=Runtime()), \
+             patch.object(updater,'_explicit_exit_ticket'), \
+             patch.object(updater,'draft_pending',side_effect=AssertionError('persisted draft must not block close')), \
              patch.object(updater.threading,'Thread',Thread):
             self.assertTrue(updater.request_program_exit('root'))
         self.assertTrue(builtins._abuzaid_browser_close_requested)
@@ -88,9 +88,9 @@ class CloseTests(unittest.TestCase):
         builtins._abuzaid_program_exit_requested=True
         builtins._abuzaid_browser_close_requested=True
         try:
-            with patch.dict(sys.modules,{'auto_sync':sync,'offline_store':store}), \\
-                 patch.object(updater,'session_idle_reason',return_value=None), \\
-                 patch.object(updater,'durable_carts_match',return_value=True), \\
+            with patch.dict(sys.modules,{'auto_sync':sync,'offline_store':store}), \
+                 patch.object(updater,'session_idle_reason',return_value=None), \
+                 patch.object(updater,'durable_carts_match',return_value=True), \
                  patch.object(updater,'arm_stopped_update_exit'):
                 self.assertTrue(updater.try_idle_shutdown('root',Runtime(),explicit=True))
             self.assertTrue(sync._STOP.is_set())
