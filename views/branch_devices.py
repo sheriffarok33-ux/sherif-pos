@@ -6,105 +6,206 @@ from concurrent.futures import Future
 import threading
 import streamlit as st
 
-_DEVICE_REGISTRY_FUTURE_KEY = '_branch_device_registry_future'
+_DEVICE_REGISTRY_FUTURE_KEY='_branch_device_registry_future'
+_DEVICE_REGISTRY_CACHE_KEY='_branch_device_registry_cache'
+_DEVICE_ACTION_KEY='_branch_device_action_future'
+_DEVICE_INVOICES_FUTURE_KEY='_branch_device_invoices_future'
+_DEVICE_INVOICES_CACHE_KEY='_branch_device_invoices_cache'
+_DEVICE_INVOICES_REFRESH_KEY='_branch_device_invoices_refresh'
 
-def _fetch_windows_registry():
-    from branch_auth import admin_device_registry, setup_branches
-    return admin_device_registry(), setup_branches()
-
-def _pending_registry_notice():
-    future = st.session_state.get(_DEVICE_REGISTRY_FUTURE_KEY)
-    if future is None or future.done():
+def _poll_device_action():
+    future=st.session_state.get(_DEVICE_ACTION_KEY)
+    if future is not None and future.done():
+        try:
+            result,success=future.result()
+            st.session_state['_device_registry_notice']=str(result.get('message') or success)
+            st.session_state['_device_registry_notice_level']='success'
+        except Exception as error:
+            st.session_state['_device_registry_action_error']=type(error).__name__
+        st.session_state.pop(_DEVICE_ACTION_KEY,None)
         st.rerun()
-    st.caption('جار تحميل بيانات الأجهزة…')
+    st.caption('يتم حفظ التغيير في الخلفية…')
 
-if hasattr(st, 'fragment'):
-    _pending_registry_notice = st.fragment(run_every='1s')(_pending_registry_notice)
+if hasattr(st,'fragment'):
+    _poll_device_action=st.fragment(run_every='1s')(_poll_device_action)
 
-def _windows_registry_or_pending():
-    if st.button('تحديث قائمة الأجهزة', key='branch_device_registry_refresh'):
-        st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY, None)
-    future = st.session_state.get(_DEVICE_REGISTRY_FUTURE_KEY)
-    if future is None:
-        future = Future()
-        st.session_state[_DEVICE_REGISTRY_FUTURE_KEY] = future
-        def load_registry():
+def _queue_device_action(callback,success):
+    current=st.session_state.get(_DEVICE_ACTION_KEY)
+    if current is not None and not current.done():
+        st.info('يوجد طلب قيد التنفيذ.')
+        return False
+    future=Future();st.session_state[_DEVICE_ACTION_KEY]=future
+    def run():
+        try:future.set_result((callback(),success))
+        except BaseException as error:future.set_exception(error)
+    threading.Thread(target=run,name='sherif-device-admin-action',daemon=True).start()
+    st.info('جارٍ تنفيذ الطلب.')
+    return True
+
+
+def _poll_device_invoice_load():
+    entry=st.session_state.get(_DEVICE_INVOICES_FUTURE_KEY)
+    if entry is not None and entry['future'].done():
+        try:
+            st.session_state[_DEVICE_INVOICES_CACHE_KEY]={'key':entry['key'],'data':entry['future'].result()}
+            st.session_state.pop('_device_invoice_load_error',None)
+        except Exception as error:
+            st.session_state['_device_invoice_load_error']=type(error).__name__
+        if st.session_state.get(_DEVICE_INVOICES_FUTURE_KEY) is entry:
+            st.session_state.pop(_DEVICE_INVOICES_FUTURE_KEY,None)
+        st.rerun()
+    st.caption('جار تحميل الفواتير في الخلفية…')
+
+if hasattr(st,'fragment'):
+    _poll_device_invoice_load=st.fragment(run_every='1s')(_poll_device_invoice_load)
+
+def _request_windows_invoice_page(device_id,branch_id,page):
+    refresh=int(st.session_state.get(_DEVICE_INVOICES_REFRESH_KEY,0))
+    request_key=(str(device_id),int(branch_id),int(page),refresh)
+    cached=st.session_state.get(_DEVICE_INVOICES_CACHE_KEY)
+    if isinstance(cached,dict) and cached.get('key')==request_key:
+        return cached.get('data')
+    entry=st.session_state.get(_DEVICE_INVOICES_FUTURE_KEY)
+    if entry is None or entry.get('key')!=request_key:
+        future=Future()
+        entry={'key':request_key,'future':future}
+        st.session_state[_DEVICE_INVOICES_FUTURE_KEY]=entry
+        def load():
             try:
-                future.set_result(_fetch_windows_registry())
+                from branch_auth import admin_device_invoices
+                future.set_result(admin_device_invoices(device_id,branch_id,page))
             except BaseException as error:
                 future.set_exception(error)
-        threading.Thread(target=load_registry, name='sherif-device-registry', daemon=True).start()
-    if not future.done():
-        st.info('جار تحميل بيانات الأجهزة. يمكنك متابعة العمل.')
-        if hasattr(st, 'fragment'):
-            _pending_registry_notice()
-        else:
-            st.button('إعادة عرض القائمة', key='branch_device_registry_poll')
-        st.stop()
-    try:
-        return future.result()
-    except Exception as error:
-        st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY, None)
-        show_operation_error(error, announce=True, context='views/branch_devices.py:registry')
-        return None
+        threading.Thread(target=load,name='sherif-device-invoices',daemon=True).start()
+    if entry['future'].done():
+        try:
+            data=entry['future'].result()
+            st.session_state[_DEVICE_INVOICES_CACHE_KEY]={'key':request_key,'data':data}
+            st.session_state.pop(_DEVICE_INVOICES_FUTURE_KEY,None)
+            st.session_state.pop('_device_invoice_load_error',None)
+            return data
+        except Exception as error:
+            st.session_state.pop(_DEVICE_INVOICES_FUTURE_KEY,None)
+            st.session_state['_device_invoice_load_error']=type(error).__name__
+            return None
+    st.info('جار تحميل الفواتير؛ يمكنك متابعة العمل.')
+    if hasattr(st,'fragment'):_poll_device_invoice_load()
+    return None
+
+def _fetch_windows_registry():
+    from branch_auth import admin_device_registry,setup_branches
+    return admin_device_registry(),setup_branches()
+
+def _pending_registry_notice():
+    future=st.session_state.get(_DEVICE_REGISTRY_FUTURE_KEY)
+    if future is not None and future.done():
+        try:st.session_state[_DEVICE_REGISTRY_CACHE_KEY]=future.result()
+        except Exception as error:st.session_state['_branch_device_registry_error']=type(error).__name__
+        st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY,None)
+        st.rerun()
+    st.caption('يتم تحديث بيانات الأجهزة في الخلفية…')
+
+if hasattr(st,'fragment'):
+    _pending_registry_notice=st.fragment(run_every='1s')(_pending_registry_notice)
+
+def _windows_registry_or_pending(key_suffix='main'):
+    if st.button('تحديث قائمة الأجهزة',key='branch_device_registry_refresh_'+str(key_suffix)):
+        st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY,None)
+    cached=st.session_state.get(_DEVICE_REGISTRY_CACHE_KEY)
+    future=st.session_state.get(_DEVICE_REGISTRY_FUTURE_KEY)
+    if future is None:
+        future=Future();st.session_state[_DEVICE_REGISTRY_FUTURE_KEY]=future
+        def load_registry():
+            try:future.set_result(_fetch_windows_registry())
+            except BaseException as error:future.set_exception(error)
+        threading.Thread(target=load_registry,name='sherif-device-registry',daemon=True).start()
+    if future.done():
+        try:
+            result=future.result();st.session_state[_DEVICE_REGISTRY_CACHE_KEY]=result
+            st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY,None)
+            return result
+        except Exception as error:
+            st.session_state.pop(_DEVICE_REGISTRY_FUTURE_KEY,None)
+            if cached is not None:
+                st.caption('تعذر تحديث القائمة؛ تُعرض آخر بيانات محفوظة.')
+                return cached
+            show_operation_error(error,announce=True,context='views/branch_devices.py:registry')
+            return ({'devices':[],'changes':[],'historical_devices':[],'replacements':[],'actions':[]},[])
+    if cached is not None:
+        st.caption('يتم تحديث قائمة الأجهزة في الخلفية؛ تُعرض آخر بيانات محفوظة.')
+        return cached
+    st.info('جار تحميل بيانات الأجهزة؛ يمكنك متابعة العمل.')
+    if hasattr(st,'fragment'):_pending_registry_notice()
+    else:st.button('إعادة عرض القائمة',key='branch_device_registry_poll')
+    return ({'devices':[],'changes':[],'historical_devices':[],'replacements':[],'actions':[]},[])
 
 def show_page():
     from views.dashboard import _validated_role
     if _validated_role() not in ('Super_Admin','Admin','Manager'):st.error('هذه الشاشة متاحة للإدارة المخولة فقط');return
     st.title('إدارة أجهزة الفروع')
     from sherif_network import server_enabled
-    if os.name == 'nt' and (not server_enabled() or st.session_state.get('connection_mode') != 'online'):
+    if os.name=='nt' and (not server_enabled() or st.session_state.get('connection_mode')!='online'):
         from branch_auth import local_device_info
         from offline_store import get_local_connection
-        info = local_device_info()
-        branch_id = info.get('bound_branch_id')
-        branch_name = 'غير محدد'
+        info=local_device_info()
+        branch_id=info.get('bound_branch_id')
+        branch_name='غير محدد'
         if branch_id is not None:
-            local_conn = get_local_connection(queue_writes=False)
+            local_conn=get_local_connection(queue_writes=False)
             try:
-                row = local_conn.execute('SELECT branch_name FROM branches WHERE id=?', (int(branch_id),)).fetchone()
-                if row:
-                    branch_name = str(row[0])
-            finally:
-                local_conn.close()
+                row=local_conn.execute('SELECT branch_name FROM branches WHERE id=?',(int(branch_id),)).fetchone()
+                if row:branch_name=str(row[0])
+            finally:local_conn.close()
         st.caption('تشغيل مستقل — بيانات الجهاز محلية')
-        cols = st.columns(3)
-        cols[0].metric('الفرع', branch_name)
-        cols[1].metric('رقم الجهاز', str(info.get('device_number') or '—'))
-        cols[2].metric('هوية الجهاز', str(info.get('bound_device_id') or 'غير مجهزة'))
+        from branch_auth import rename_local_device
+        with st.form('standalone_device_display_name'):
+            local_name=st.text_input('اسم الجهاز',value=str(info.get('device_name') or ''),max_chars=80)
+            rename_local=st.form_submit_button('حفظ اسم الجهاز')
+        if rename_local:
+            try:
+                rename_local_device(local_name,st.session_state.get('user_id'))
+                st.session_state['_device_registry_notice']='تم حفظ اسم الجهاز'
+                st.rerun()
+            except Exception as error:show_operation_error(error,announce=True,context='views/branch_devices.py:local-name')
+        cols=st.columns(3)
+        cols[0].metric('الفرع',branch_name)
+        cols[1].metric('رقم الجهاز',str(info.get('device_number') or '—'))
+        cols[2].metric('هوية الجهاز',str(info.get('bound_device_id') or 'غير مجهزة'))
         st.info('إدارة التسجيل المركزي غير متاحة الآن. بيانات الجهاز محفوظة محليًا؛ إدارة الفروع من شاشة الفروع.') if server_enabled() else st.info('التسجيل المركزي غير مهيأ. إدارة الفروع المحلية متاحة من شاشة الفروع.')
-        if st.button('فتح إدارة الفروع المحلية', key='device_admin_open_local_branches', use_container_width=True):
-            st.session_state['page'] = '🏢 إدارة الفروع'
+        if st.button('فتح إدارة الفروع المحلية',key='device_admin_open_local_branches',use_container_width=True):
+            st.session_state['page']='🏢 إدارة الفروع'
             st.rerun()
-        if st.button('تجهيز هذا الجهاز محليًا', key='device_admin_open_local_setup', use_container_width=True):
-            st.session_state['page'] = '__WORKSTATION_SETUP__'
+        if st.button('تجهيز هذا الجهاز محليًا',key='device_admin_open_local_setup',use_container_width=True):
+            st.session_state['page']='__WORKSTATION_SETUP__'
             st.rerun()
         return
-    from views.update_distribution import render_distribution
-    render_distribution()
     actor=st.session_state.get('user_id');conn=None
+    if st.session_state.get(_DEVICE_ACTION_KEY) is not None:_poll_device_action()
+    if st.session_state.pop('_device_registry_action_error',None):st.error('تعذر حفظ التغيير؛ أعد المحاولة عند توفر الخدمة.')
     try:
         if os.name=='nt':
-            from branch_auth import admin_request_device_change,admin_cancel_device_change,admin_request_device_action,admin_prepare_device
-            loaded = _windows_registry_or_pending()
-            if loaded is None:
-                return
-            registry, branches = loaded
-            save=admin_request_device_change;cancel=admin_cancel_device_change;action_request=admin_request_device_action;add=admin_prepare_device
+            from branch_auth import admin_request_device_change,admin_rename_device,admin_cancel_device_change,admin_request_device_action,admin_prepare_device
+            loaded=_windows_registry_or_pending()
+            if loaded is None:return
+            registry,branches=loaded
+            save=admin_request_device_change;rename=admin_rename_device;cancel=admin_cancel_device_change;action_request=admin_request_device_action;add=admin_prepare_device
         else:
             from database import get_db_connection
-            from views.device_registry import list_registered,request_change,cancel_change,register_device
+            from views.device_registry import list_registered,request_change,rename_device,cancel_change,register_device
             conn=get_db_connection();registry=list_registered(conn,actor)
             branches=[dict(r) for r in conn.execute('SELECT id,branch_name,is_active FROM branches ORDER BY id').fetchall()]
             from views.device_lifecycle import request_action
-            def add(device_id,bid,number,name):
-                result=register_device(conn,actor,device_id,bid,number,name);conn.commit();return result
-            def action_request(device_id,action,confirm):
-                result=request_action(conn,actor,device_id,action,confirm);conn.commit();return result
-            def save(device_id,bid,number,name):
-                result=request_change(conn,actor,device_id,bid,number,name);conn.commit();return result
-            def cancel(command_id):
-                result=cancel_change(conn,actor,command_id);conn.commit();return result
+            def _with_fresh_conn(operation):
+                c=get_db_connection()
+                try:
+                    result=operation(c);c.commit();return result
+                except Exception:c.rollback();raise
+                finally:c.close()
+            def add(device_id,bid,number,name):return _with_fresh_conn(lambda c:register_device(c,actor,device_id,bid,number,name))
+            def action_request(device_id,action,confirm):return _with_fresh_conn(lambda c:request_action(c,actor,device_id,action,confirm))
+            def save(device_id,bid,number,name):return _with_fresh_conn(lambda c:request_change(c,actor,device_id,bid,number,name))
+            def rename(device_id,bid,name):return _with_fresh_conn(lambda c:rename_device(c,actor,device_id,bid,name))
+            def cancel(command_id):return _with_fresh_conn(lambda c:cancel_change(c,actor,command_id))
         if '_device_registry_notice' in st.session_state:
             notice=st.session_state.pop('_device_registry_notice')
             level=st.session_state.pop('_device_registry_notice_level','success')
@@ -146,7 +247,7 @@ def show_page():
                 if add_pressed:
                     if not confirmed_add:st.error('أكد هوية الجهاز الجديد أولًا')
                     else:
-                        result=add(new_id.strip(),branch,new_number,new_name.strip());st.session_state['_device_registry_notice']=result['message'];st.rerun()
+                        _queue_device_action(lambda:add(new_id.strip(),branch,new_number,new_name.strip()),'تم إرسال طلب إضافة الجهاز')
         st.caption('تبقى الفواتير محفوظة عند إلغاء تسجيل الجهاز.')
         if not scoped:st.info('لا توجد أجهزة مسجلة لهذا الفرع')
         else:
@@ -165,8 +266,7 @@ def show_page():
                 if remove_submit:
                     if not remove_confirm:st.error('أكد حذف التسجيل أولًا')
                     else:
-                        result=action_request(chosen,'unregister',remove_id.strip())
-                        st.session_state['_device_registry_notice']=result['message'];st.rerun()
+                        _queue_device_action(lambda:action_request(chosen,'unregister',remove_id.strip()),'تم إرسال طلب حذف التسجيل')
             elif device.get('registration_state')=='unregistered':
                 st.info('تسجيل الجهاز محذوف؛ السجل المعروض للمراجعة فقط. أضف نفس المعرّف من إضافة جهاز جديد ثم اعتمده من الجهاز نفسه.')
             targets={int(b['id']):str(b['branch_name']) for b in branches if b.get('is_active',1)}
@@ -175,8 +275,7 @@ def show_page():
                     renamed=st.text_input('اسم الجهاز',value=device.get('device_name') or ('جهاز '+str(device['device_number'])),max_chars=80,key='device_name_only_value_'+chosen)
                     rename_submit=st.form_submit_button('حفظ اسم الجهاز')
                 if rename_submit:
-                    result=save(chosen,int(device['branch_id']),str(device['device_number']),renamed.strip())
-                    st.session_state['_device_registry_notice']=result['message'];st.rerun()
+                    _queue_device_action(lambda:rename(chosen,int(device['branch_id']),renamed.strip()),'تم حفظ اسم الجهاز')
             if targets and device['is_active'] and _validated_role() in ('Super_Admin','Manager'):
                 with st.form('device_admin_edit_'+chosen,clear_on_submit=False):
                     bid=st.selectbox('الفرع المرتبط',list(targets),index=list(targets).index(int(device['branch_id'])) if int(device['branch_id']) in targets else 0,format_func=lambda value:targets[value])
@@ -187,7 +286,7 @@ def show_page():
                     if not approved:st.error('يلزم تأكيد الهوية وطلب التعديل')
                     else:
                         current_name=str(device.get('device_name') or ('جهاز '+str(device['device_number'])))
-                        result=save(chosen,bid,number,current_name);st.session_state['_device_registry_notice']=result['message'];st.rerun()
+                        _queue_device_action(lambda:save(chosen,bid,number,current_name),'تم إرسال طلب تعديل الجهاز')
             else:st.info('الجهاز غير النشط يحتاج اعتمادًا إداريًا.')
 
             if device['is_active'] and _validated_role() in ('Super_Admin','Manager'):
@@ -202,8 +301,7 @@ def show_page():
                     if submitted_action:
                         if not confirmed_action:st.error('يلزم التأكيد قبل حفظ الطلب')
                         else:
-                            result=action_request(chosen,action,confirmation.strip())
-                            st.session_state['_device_registry_notice']='حُفظ طلب '+title+'؛ يظل الرقم محجوزًا حتى تأمين معاملات الجهاز ووصول إيصال التطبيق. لم تُحذف بياناته';st.rerun()
+                            _queue_device_action(lambda:action_request(chosen,action,confirmation.strip()),'تم إرسال طلب '+title)
 
         if scoped:
             active=list(scoped)
@@ -222,7 +320,8 @@ def show_page():
                     else:
                         if os.name=='nt':
                             from branch_auth import admin_request_device_replacement
-                            result=admin_request_device_replacement(old_id,new_id.strip(),old_confirm.strip(),immediate=immediate)
+                            _queue_device_action(lambda:admin_request_device_replacement(old_id,new_id.strip(),old_confirm.strip(),immediate=immediate),'تم إرسال طلب استبدال الجهاز')
+                            return
                         else:
                             from views.device_lifecycle import request_replacement
                             result=request_replacement(conn,actor,old_id,new_id.strip(),old_confirm.strip(),immediate=immediate);conn.commit()
@@ -241,7 +340,7 @@ def show_page():
             if cancellable:
                 command=st.selectbox('طلب لم يُطبق ويمكن إلغاؤه',cancellable,key='device_admin_cancel_id')
                 if st.button('إلغاء طلب التعديل المحدد'):
-                    cancel(command);st.session_state['_device_registry_notice']='تم إلغاء الطلب؛ لم تتغير هوية الجهاز أو بياناته';st.rerun()
+                    _queue_device_action(lambda:cancel(command),'تم إلغاء الطلب؛ لم تتغير هوية الجهاز أو بياناته')
         actions=[a for a in registry.get('actions',[]) if int(a['branch_id'])==branch]
         if actions:
             st.subheader('حالة إلغاء التسجيل وإعادة التهيئة')
@@ -258,10 +357,16 @@ def show_page():
 def render_device_invoices(device,actor,conn=None):
     st.subheader('الفواتير الحقيقية المؤكدة لهذا الجهاز')
     page=int(st.number_input('صفحة الفواتير — 50 سجلًا',min_value=1,max_value=100000,value=1,key='device_invoice_page_'+device['device_id']))
-    st.button('تحديث الفواتير',key='device_invoice_refresh_'+device['device_id'])
+    if st.button('تحديث الفواتير',key='device_invoice_refresh_'+device['device_id']):
+        st.session_state[_DEVICE_INVOICES_REFRESH_KEY]=int(st.session_state.get(_DEVICE_INVOICES_REFRESH_KEY,0))+1
+        st.session_state.pop(_DEVICE_INVOICES_CACHE_KEY,None)
+        st.rerun()
     if os.name=='nt':
-        from branch_auth import admin_device_invoices
-        data=admin_device_invoices(device['device_id'],device['branch_id'],page)
+        data=_request_windows_invoice_page(device['device_id'],device['branch_id'],page)
+        if data is None:
+            if st.session_state.pop('_device_invoice_load_error',None):
+                st.warning('تعذر تحميل الفواتير؛ أعد المحاولة عند توفر الخدمة.')
+            return
     else:
         from views.device_registry import device_invoice_page
         data=device_invoice_page(conn,actor,device['device_id'],device['branch_id'],page)
@@ -281,8 +386,9 @@ def render_branch_devices(branch_id):
     from views.dashboard import _validated_role
     if _validated_role() not in ('Super_Admin','Admin','Manager'):return
     if os.name=='nt':
-        from branch_auth import admin_device_registry
-        registry=admin_device_registry()
+        loaded=_windows_registry_or_pending('branch_'+str(branch_id))
+        if loaded is None:return
+        registry,_=loaded
     else:
         from database import get_db_connection
         from views.device_registry import list_registered
@@ -303,3 +409,4 @@ def render_branch_devices(branch_id):
         st.session_state['_device_branch_request']=int(branch_id)
         st.session_state['page']='__BRANCH_DEVICE_ADMIN__'
         st.rerun()
+

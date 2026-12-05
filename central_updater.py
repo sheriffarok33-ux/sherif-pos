@@ -26,7 +26,7 @@ UPDATER_PROTOCOL = 2
 PRESTART_LOCK_PROTOCOL = 1
 CORE = frozenset(("main.py offline_store.py database.py branch_auth.py auto_sync.py "
                  "backup_manager.py control_services.py https_invoice_sync.py "
-                 "abuzaid_windows_dashboard.py central_inventory.py release_info.py central_updater.py update_audit.py").split())
+                 "sherif_windows_dashboard.py central_inventory.py release_info.py central_updater.py update_audit.py").split())
 MAX_PACKAGE = 384 * 1024 * 1024
 MAX_FILE = 256 * 1024 * 1024
 _APP_LOCK = None
@@ -99,58 +99,53 @@ def _write_installed_metadata(root, manifest):
 
 
 def provision_signed_update_worker(root=ROOT):
-    """Install only the worker embedded in the currently verified application."""
-    if os.name != "nt" or not getattr(sys, "frozen", False) or Path(sys.executable).name.casefold() != "pos.exe":
+    """Refresh the external worker from bytes embedded in this signed pos.exe."""
+    if os.name!='nt' or not getattr(sys,'frozen',False) or Path(sys.executable).name.casefold()!='pos.exe':
         return False
-    bundle = Path(getattr(sys, "_MEIPASS", "")) / "update-worker"
-    descriptor = read_json(bundle / "manifest.json")
-    source = bundle / "sherif_update_worker.exe"
-    expected, size = descriptor.get("sha256"), descriptor.get("size")
-    if (not re.fullmatch(r"[a-f0-9]{64}", str(expected)) or type(size) is not int
-            or size <= 0 or size > 64 * 1024 * 1024 or not source.is_file()):
-        raise ValueError("Embedded update worker descriptor is invalid")
-    identity = version_info(root)
-    if descriptor.get("release_seq") != identity["release_seq"] or descriptor.get("version") != identity["version"]:
-        raise ValueError("Embedded worker release does not match the installed app")
-    target = checked_path(root, "SHERIF_update_worker.exe")
-    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == expected:
+    bundle=Path(getattr(sys,'_MEIPASS',''))/'update-worker'
+    descriptor=read_json(bundle/'manifest.json')
+    source=bundle/'sherif_update_worker.exe'
+    expected=descriptor.get('sha256');size=descriptor.get('size')
+    if (not re.fullmatch(r'[a-f0-9]{64}',str(expected)) or type(size) is not int
+            or size<=0 or size>64*1024*1024 or not source.is_file()):
+        raise ValueError('Embedded update worker descriptor is invalid')
+    identity=version_info(root)
+    if descriptor.get('release_seq')!=identity['release_seq'] or descriptor.get('version')!=identity['version']:
+        raise ValueError('Embedded update worker release does not match the installed app')
+    target=checked_path(root,'SHERIF_update_worker.exe')
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest()==expected:
         return False
-    content = source.read_bytes()
-    if len(content) != size or not content.startswith(b"MZ") or hashlib.sha256(content).hexdigest() != expected:
-        raise ValueError("Embedded update worker integrity check failed")
-    keys = read_json(checked_path(root, "update_public_keys.json"))
-    envelope = read_json(checked_path(root, ".updates/sherif/last-good-envelope.json"))
-    manifest = verify_envelope(envelope, keys)
-    approved = manifest.get("approved_worker_host_sha256")
-    if (manifest.get("component") != "windows" or manifest.get("release_seq") != identity["release_seq"]
-            or not isinstance(approved, list) or expected not in approved):
-        raise ValueError("Embedded worker is not authorized by the installed signed release")
-    stage = checked_path(root, ".updates/sherif/worker-bootstrap.exe")
-    stage.parent.mkdir(parents=True, exist_ok=True)
-    with stage.open("wb") as output:
-        output.write(content)
-        output.flush()
-        os.fsync(output.fileno())
-    if hashlib.sha256(stage.read_bytes()).hexdigest() != expected:
+    content=source.read_bytes()
+    if len(content)!=size or not content.startswith(b'MZ') or hashlib.sha256(content).hexdigest()!=expected:
+        raise ValueError('Embedded update worker integrity check failed')
+    keys=read_json(checked_path(root,'update_public_keys.json'))
+    envelope=read_json(checked_path(root,'.updates/sherif/last-good-envelope.json'))
+    manifest=verify_envelope(envelope,keys)
+    approved=manifest.get('approved_worker_host_sha256')
+    if (manifest.get('component')!='windows' or manifest.get('release_seq')!=identity['release_seq']
+            or not isinstance(approved,list) or expected not in approved):
+        raise ValueError('Embedded worker is not authorized by the installed signed release')
+    stage=checked_path(root,'.updates/sherif/worker-bootstrap.exe')
+    stage.parent.mkdir(parents=True,exist_ok=True)
+    with stage.open('wb') as output:
+        output.write(content);output.flush();os.fsync(output.fileno())
+    if hashlib.sha256(stage.read_bytes()).hexdigest()!=expected:
         stage.unlink(missing_ok=True)
-        raise ValueError("Staged update worker integrity check failed")
+        raise ValueError('Staged update worker integrity check failed')
     def install_when_worker_exits():
         for _ in range(120):
             try:
-                if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == expected:
-                    stage.unlink(missing_ok=True)
-                    return
-                os.replace(stage, target)
-                if hashlib.sha256(target.read_bytes()).hexdigest() == expected:
-                    return
-                raise ValueError("Installed update worker integrity check failed")
+                if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest()==expected:
+                    stage.unlink(missing_ok=True);return
+                os.replace(stage,target)
+                if hashlib.sha256(target.read_bytes()).hexdigest()==expected:return
+                raise ValueError('Installed update worker integrity check failed')
             except PermissionError:
                 time.sleep(1)
             except OSError as error:
-                if getattr(error, "winerror", None) not in (5, 32, 33):
-                    return
+                if getattr(error,'winerror',None) not in (5,32,33):return
                 time.sleep(1)
-    threading.Thread(target=install_when_worker_exits, name="sherif-worker-provision", daemon=True).start()
+    threading.Thread(target=install_when_worker_exits,name='sherif-worker-provision',daemon=True).start()
     return True
 
 
@@ -314,31 +309,127 @@ class GitHubAssetRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 
-def fetch_github_asset(url, limit, destination=None):
-    """Fetch public GitHub release asset over verified HTTPS with bounded redirects."""
+def _retry_wait(attempt):
+    time.sleep((1,3,7,15)[min(max(0,int(attempt)),3)])
+
+
+def fetch_github_asset(url, limit, destination=None, *, phase='github_asset', expected_sha256=None):
+    """Fetch allowlisted GitHub assets with bounded retries and digest-bound Range resume."""
     from urllib.parse import urlsplit
     parts=urlsplit(url)
     if (parts.scheme!='https' or parts.hostname!='github.com' or parts.port not in (None,443)
             or parts.username or parts.password or parts.query or parts.fragment
             or not re.fullmatch(r'/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_.-]+/(?:sherif-windows\.zip|sherif-windows-envelope\.json)',parts.path)):
         raise ValueError('Invalid GitHub release asset URL')
-    request=urllib.request.Request(url,headers={'User-Agent':'SHERIF-updater'})
-    with urllib.request.build_opener(GitHubAssetRedirect()).open(request,timeout=30) as response:
-        if destination is None:
-            data=response.read(limit+1)
+    if expected_sha256 is not None and not re.fullmatch(r'[a-f0-9]{64}',str(expected_sha256)):
+        raise ValueError('Invalid signed asset digest')
+    _STATUS.update(phase=phase)
+    opener=urllib.request.build_opener(GitHubAssetRedirect())
+    if destination is None:
+        last=None
+        for attempt in range(4):
+            try:
+                request=urllib.request.Request(url,headers={'User-Agent':'SHERIF-updater','Accept-Encoding':'identity'})
+                with opener.open(request,timeout=60) as response:
+                    data=response.read(limit+1)
+                    if len(data)>limit:raise ValueError('Oversized response')
+                    return data
+            except urllib.error.HTTPError as error:
+                if error.code not in (408,425,429,500,502,503,504):raise
+                last=error
+            except (TimeoutError,urllib.error.URLError,OSError) as error:last=error
+            if attempt<3:_retry_wait(attempt)
+        raise last
+    destination=Path(destination);destination.parent.mkdir(parents=True,exist_ok=True)
+    meta_path=destination.with_name(destination.name+'.resume.json')
+    source_key=hashlib.sha256((url+'\0'+str(int(limit))+'\0'+str(expected_sha256 or '')).encode()).hexdigest()
+    metadata=read_json(meta_path) if meta_path.is_file() else {}
+    if not isinstance(metadata,dict) or metadata.get('source_key')!=source_key:
+        destination.unlink(missing_ok=True);meta_path.unlink(missing_ok=True);metadata={}
+    if destination.is_file() and destination.stat().st_size==limit:
+        if expected_sha256 and hashlib.sha256(destination.read_bytes()).hexdigest()==expected_sha256:
+            return limit
+        destination.unlink(missing_ok=True);meta_path.unlink(missing_ok=True);metadata={}
+    last=None
+    for attempt in range(4):
+        offset=destination.stat().st_size if destination.is_file() else 0
+        if offset>limit:
+            destination.unlink(missing_ok=True);offset=0
+        headers={'User-Agent':'SHERIF-updater','Accept-Encoding':'identity'}
+        if offset:
+            headers['Range']=f'bytes={offset}-'
+            if isinstance(metadata.get('etag'),str) and metadata['etag']:headers['If-Range']=metadata['etag']
+        request=urllib.request.Request(url,headers=headers)
+        try:
+            with opener.open(request,timeout=120) as response:
+                status=getattr(response,'status',response.getcode())
+                etag=response.headers.get('ETag')
+                if offset and status==206:
+                    content_range=response.headers.get('Content-Range','')
+                    match=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+|\*)',content_range)
+                    if not match or int(match.group(1))!=offset or (metadata.get('etag') and etag and metadata['etag']!=etag):
+                        destination.unlink(missing_ok=True);meta_path.unlink(missing_ok=True);metadata={}
+                        last=OSError('Invalid range response');
+                        if attempt<3:_retry_wait(attempt)
+                        continue
+                    mode='ab'
+                elif status==200:
+                    offset=0;mode='wb'
+                elif status==416 and offset==limit:
+                    if expected_sha256 and hashlib.sha256(destination.read_bytes()).hexdigest()==expected_sha256:return limit
+                    destination.unlink(missing_ok=True);meta_path.unlink(missing_ok=True);metadata={};last=OSError('Invalid range completion')
+                    if attempt<3:_retry_wait(attempt)
+                    continue
+                else:raise OSError('Unexpected GitHub range response')
+                metadata={'source_key':source_key,'etag':etag or metadata.get('etag')}
+                atomic_json(meta_path,metadata)
+                count=offset
+                with destination.open(mode) as stream:
+                    while True:
+                        chunk=response.read(min(256*1024,limit+1-count))
+                        if not chunk:break
+                        count+=len(chunk)
+                        if count>limit:
+                            raise ValueError('Oversized download')
+                        stream.write(chunk)
+                    stream.flush();os.fsync(stream.fileno())
+                if count!=limit:raise OSError('Incomplete update download')
+                if expected_sha256 and hashlib.sha256(destination.read_bytes()).hexdigest()!=expected_sha256:
+                    destination.unlink(missing_ok=True);meta_path.unlink(missing_ok=True)
+                    raise ValueError('Package digest differs')
+                return count
+        except urllib.error.HTTPError as error:
+            if error.code not in (408,425,429,500,502,503,504,416):raise
+            if error.code==416:
+                destination.unlink(missing_ok=True);meta_path.unlink(missing_ok=True);metadata={}
+            last=error
+        except ValueError:raise
+        except (TimeoutError,urllib.error.URLError,OSError) as error:last=error
+        if attempt<3:_retry_wait(attempt)
+    raise last
+
+
+def fetch_github_api(url,limit,phase):
+    from urllib.parse import urlsplit
+    parsed=urlsplit(url)
+    if parsed.scheme!='https' or parsed.hostname!='api.github.com' or parsed.port not in (None,443) or parsed.username or parsed.password or parsed.fragment:
+        raise ValueError('Invalid GitHub release metadata URL')
+    _STATUS.update(phase=phase)
+    opener=urllib.request.build_opener(NoRedirect())
+    last=None
+    for attempt in range(4):
+        try:
+            request=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','User-Agent':'SHERIF-updater','Cache-Control':'no-cache'})
+            with opener.open(request,timeout=45) as response:
+                data=response.read(limit+1)
             if len(data)>limit:raise ValueError('Oversized response')
             return data
-        count=0
-        with destination.open('wb') as stream:
-            while True:
-                chunk=response.read(min(128*1024,limit+1-count))
-                if not chunk:break
-                count+=len(chunk)
-                if count>limit:raise ValueError('Oversized download')
-                stream.write(chunk)
-            stream.flush();os.fsync(stream.fileno())
-        if count!=limit:raise OSError('Incomplete update download')
-        return count
+        except urllib.error.HTTPError as error:
+            if error.code not in (408,425,429,500,502,503,504):raise
+            last=error
+        except (TimeoutError,urllib.error.URLError,OSError) as error:last=error
+        if attempt<3:_retry_wait(attempt)
+    raise last
 
 
 def api_base(root):
@@ -683,7 +774,7 @@ def discover_sherif_github_release(owner, repository, release_tag=None):
     if release_tag is not None and (not isinstance(release_tag,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',release_tag) or release_tag in ('.','..')):
         raise ValueError('Invalid GitHub release tag')
     endpoint='https://api.github.com/repos/'+owner+'/'+repository+'/releases/'+('latest' if release_tag is None else 'tags/'+release_tag)
-    payload=fetch(endpoint,512*1024,headers={'Accept':'application/vnd.github+json','User-Agent':'SHERIF-updater'})
+    payload=fetch_github_api(endpoint,512*1024,'github_release_metadata')
     release=json.loads(payload)
     if (not isinstance(release,dict) or release.get('draft') is not False
             or type(release.get('prerelease')) is not bool
@@ -750,11 +841,12 @@ def stage_sherif_candidate(root, envelope, previous_envelope, package_url, devic
             raise RuntimeError('Existing update transaction requires recovery')
         part=checked_path(root,'.updates/sherif/candidate.part')
         package=checked_path(root,'.updates/sherif/candidate.zip')
+        count=(fetch_github_asset(package_url,candidate['package_size'],part,phase='github_package_download',expected_sha256=candidate['package_sha256']) if url.hostname=='github.com'
+               else fetch(package_url,candidate['package_size'],part))
+        if count != candidate['package_size'] or hashlib.sha256(part.read_bytes()).hexdigest()!=candidate['package_sha256']:
+            part.unlink(missing_ok=True);part.with_name(part.name+'.resume.json').unlink(missing_ok=True)
+            raise ValueError('Package digest differs')
         try:
-            count=(fetch_github_asset(package_url,candidate['package_size'],part) if url.hostname=='github.com'
-                   else fetch(package_url,candidate['package_size'],part))
-            if count != candidate['package_size'] or hashlib.sha256(part.read_bytes()).hexdigest()!=candidate['package_sha256']:
-                raise ValueError('Package digest differs')
             with zipfile.ZipFile(part) as archive:
                 entries=archive.infolist()
                 if len(entries)!=1 or entries[0].filename!='pos.exe' or entries[0].flag_bits & 1 or entries[0].file_size!=item['size']:
@@ -762,10 +854,12 @@ def stage_sherif_candidate(root, envelope, previous_envelope, package_url, devic
                 content=archive.read(entries[0])
             if len(content)!=item['size'] or not content.startswith(b'MZ') or hashlib.sha256(content).hexdigest()!=item['sha256']:
                 raise ValueError('SHERIF executable integrity check failed')
-            os.replace(part,package)
-            atomic_json(stage/'request.json',{'envelope':envelope,'previous_envelope':previous_envelope})
-        finally:
-            part.unlink(missing_ok=True)
+        except Exception:
+            part.unlink(missing_ok=True);part.with_name(part.name+'.resume.json').unlink(missing_ok=True)
+            raise
+        os.replace(part,package)
+        part.with_name(part.name+'.resume.json').unlink(missing_ok=True)
+        atomic_json(stage/'request.json',{'envelope':envelope,'previous_envelope':previous_envelope})
         return {'state':'staged','release_seq':candidate['release_seq']}
     finally:
         lock.close()
@@ -783,7 +877,7 @@ def discover_and_stage_sherif_release(root, owner, repository, device_id=None, r
     # Reject an untrusted baseline before contacting the release channel.
     baseline=verify_envelope(previous,keys)
     release=discover_sherif_github_release(owner,repository,release_tag)
-    envelope=json.loads(fetch_github_asset(release['envelope_url'],512*1024))
+    envelope=json.loads(fetch_github_asset(release['envelope_url'],512*1024,phase='github_release_envelope'))
     candidate=verify_envelope(envelope,keys)
     sequence=baseline.get('release_seq')
     if type(sequence) is not int:raise ValueError('Invalid signed baseline')
@@ -902,24 +996,17 @@ def install_sherif_candidate(root, package, envelope, previous_envelope, current
 
 
 def mark_update_healthy(root=ROOT):
-    # Accept the caller's Path object directly: the updater is also exercised
-    # under simulated Windows platform flags on non-Windows CI runners.
-    root = root if isinstance(root, Path) else Path(root)
-    atomic_json(root/".updates/startup-health.json",dict(version_info(root),pid=os.getpid(),state="ready"))
-
-    # The independent update worker waits for a nonce-bound receipt from this
-    # exact frozen SHERIF process before declaring an update healthy.
-    nonce = os.environ.get("SHERIF_UPDATE_HEALTH_NONCE", "")
-    executable_name = os.path.basename(str(sys.executable).replace("\\\\", "/")).casefold()
-    if (re.fullmatch(r"[a-f0-9]{32}", nonce) and os.name == "nt"
-            and getattr(sys, "frozen", False) and executable_name == "pos.exe"
-            and root.resolve() == ROOT.resolve()):
+    root = Path(root)
+    health=dict(version_info(root),pid=os.getpid(),state="ready")
+    atomic_json(root/".updates/startup-health.json",health)
+    nonce=os.environ.get('SHERIF_UPDATE_HEALTH_NONCE','')
+    if (re.fullmatch(r'[a-f0-9]{32}',nonce) and os.name=='nt'
+            and getattr(sys,'frozen',False) and Path(sys.executable).name.casefold()=='pos.exe'
+            and Path(root).resolve()==ROOT.resolve()):
         from release_info import release_metadata
-        identity = release_metadata(read_json(root / "APP_VERSION.json"))
-        atomic_json(root / ".updates" / "sherif" / ("health-" + nonce + ".json"),
-                    dict(identity, nonce=nonce, pid=os.getpid(),
-                         parent_pid=os.getppid(), state="ready"))
-
+        identity=release_metadata(read_json(root/'APP_VERSION.json'))
+        atomic_json(root/'.updates/sherif/health-'+nonce+'.json',
+                    dict(identity,nonce=nonce,pid=os.getpid(),parent_pid=os.getppid(),state='ready'))
     path = root / ".updates" / "transaction.json"
     journal = read_json(path)
     if journal.get("state") == "trial" and journal.get("attempted"):
@@ -1292,14 +1379,15 @@ def wait_for_update_owner_exit(pid,root,timeout=120):
         if ctypes.get_last_error()==87:return True
         raise OSError('Cannot verify update owner')
     try:
-        # A signaled process handle proves the owner has exited. Check it before
-        # querying the image name, which can fail for an already-terminated PID.
+        # A signaled process handle is conclusive proof that this process has
+        # exited. Check it before querying the image name: Windows may reject
+        # QueryFullProcessImageNameW for an already-terminated process.
         result=k.WaitForSingleObject(handle,0)
         if result==0:return True
         if result!=258:raise OSError('Cannot inspect update owner state')
         name=ctypes.create_unicode_buffer(32768);size=wintypes.DWORD(len(name))
         if not k.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(size)):
-            # Close the race where the owner exits while its image is queried.
+            # Close the small race where the owner exits during the query.
             result=k.WaitForSingleObject(handle,0)
             if result==0:return True
             raise OSError('Cannot identify update owner')
@@ -2336,7 +2424,9 @@ def _record_update_error(root, exc):
               'access_denied' if isinstance(exc,PermissionError) else
               'file_missing' if isinstance(exc,FileNotFoundError) else
               'invalid_zip' if isinstance(exc,zipfile.BadZipFile) else
+              'transport_timeout' if isinstance(exc,TimeoutError) or (isinstance(exc,urllib.error.URLError) and isinstance(getattr(exc,'reason',None),TimeoutError)) else
               'transport_failed' if isinstance(exc,urllib.error.URLError) else
+              'http_transient_failure' if isinstance(exc,urllib.error.HTTPError) and exc.code in (408,425,429,500,502,503,504) else
               'validation_rejected' if isinstance(exc,ValueError) else 'update_failed')
     diagnostic=safe_diagnostic(dict(error_type=type(exc).__name__,
         http_status=getattr(exc,'code',None),phase=_STATUS.get('phase','check'),
@@ -2485,3 +2575,4 @@ if __name__ == "__main__":
         except Exception as exc:
             atomic_json(ROOT / ".updates" / "worker_error.json",
                         {"error_type": type(exc).__name__, "time": int(time.time())})
+

@@ -1,14 +1,23 @@
 from sherif_network import server_enabled
 import sys as _sherif_sys
+import os as _sherif_host_os
 from pathlib import Path as _SherifPath
 from central_updater import start_update_service, start_sherif_update_service, mark_update_healthy, show_update_status, provision_signed_update_worker
 _sherif_install_root = (_SherifPath(_sherif_sys.executable).resolve().parent if getattr(_sherif_sys, 'frozen', False) else _SherifPath(__file__).resolve().parent)
+_pos_is_local_exe = (_sherif_host_os.name == 'nt' and getattr(_sherif_sys, 'frozen', False) and _SherifPath(_sherif_sys.executable).name.casefold() == 'pos.exe')
 try:
     provision_signed_update_worker(_sherif_install_root)
 except Exception:
     import logging
     logging.getLogger('sherif.updater').exception('Signed worker provisioning deferred')
 if server_enabled(): start_update_service(_sherif_install_root)
+if _pos_is_local_exe:
+    try:
+        from work_log_sync import start_work_log_sync
+        start_work_log_sync(_sherif_install_root)
+    except Exception:
+        import logging
+        logging.getLogger('sherif.work_log').exception('Work log sync could not start')
 try:
     start_sherif_update_service(_sherif_install_root)
 except Exception:
@@ -19,7 +28,6 @@ import streamlit as _page_client_errors
 _page_client_errors.set_option('client.showErrorDetails','none' if isinstance(_page_client_errors.get_option('client.showErrorDetails'),str) else False)
 # Compatibility for already installed launchers: same guarded close listener.
 import os as _pos_host_os
-_pos_is_local_exe = False
 if _pos_host_os.name == 'nt':
     from pathlib import Path as _PosHostPath
     import sys as _pos_host_sys
@@ -953,7 +961,7 @@ def check_user_permission(menu_name):
     if role == "Cashier": return menu_name in ("🛒 نقطة البيع (POS)","🤖 المساعد الذكي AI")
     return False
 
-# --- بوابة دخول SHERIF في Windows (دون تغيير المصادقة) ---
+# --- بوابة دخول SHERIF Windows ---
 # A fresh or partially prepared device always owns an online-only setup login.
 if not _workstation_info():
     if not server_enabled():
@@ -1152,10 +1160,6 @@ if not st.session_state["logged_in"]:
     </script>
     """, unsafe_allow_javascript=True)
 
-    from release_info import login_footer
-    login_footer(Path(__file__).resolve().parent, 'windows')
-    st.markdown('<div dir="ltr" style="position:fixed;bottom:4px;left:0;width:100%;text-align:center;font-family:Arial,sans-serif;font-size:12px;font-weight:600;color:#ffffff;background:#172033;line-height:22px;z-index:25;pointer-events:none">Developed by Eng. Sherif Farouk | 0931050639</div><style>div[style*="position:fixed;bottom:10px;left:0;width:100%"] {bottom:30px !important;}</style>', unsafe_allow_html=True)
-
     with st.form("login_form", enter_to_submit=True):
         u_name = st.text_input("اسم المستخدم", placeholder="اسم المستخدم", label_visibility="collapsed")
         u_pass = st.text_input("الرقم السري أو كلمة المرور" if not server_enabled() else "كلمة المرور", type="password", placeholder="الرقم السري أو كلمة المرور" if not server_enabled() else "كلمة المرور", label_visibility="collapsed")
@@ -1214,6 +1218,9 @@ if not st.session_state["logged_in"]:
                 # The cookie stores only a random token; credentials stay out of the browser.
                 _remember_login()
 
+    if not st.session_state.get("logged_in"):
+        from release_info import login_footer
+        login_footer(_sherif_install_root, None)
     st.stop()
 
 
@@ -1392,6 +1399,7 @@ MENU_GROUPS = {
         ("🧹 تهيئة النظام لأول تشغيل", "5- تجهيز البيانات", {}),
         ("__WORKSTATION_SETUP__", "6- 🖥️ تجهيز الجهاز", {}),
         ("🏷️ تخصيص المسميات", "7- تخصيص مسميات البرنامج", {}),
+        ("__UPDATE_DISTRIBUTION__", "8- إدارة نطاق التحديث", {}),
     ],
 }
 
@@ -1631,6 +1639,14 @@ if choice == "__BRANCH_RESET_ADMIN__":
 if choice == "__BRANCH_DEVICE_ADMIN__":
     from views.branch_devices import show_page
     show_page()
+    st.stop()
+
+if choice == "__UPDATE_DISTRIBUTION__":
+    if st.session_state.get("role") != "Super_Admin":
+        st.error("غير مصرح بالدخول.")
+        st.stop()
+    from views.update_distribution import render_distribution
+    render_distribution()
     st.stop()
 
 # شاشة خاصة بالسوبر أدمن لترتيب القوائم

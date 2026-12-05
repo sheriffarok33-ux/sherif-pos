@@ -88,10 +88,33 @@ def release_badge(root,component,info=None):
     value=status() if info is None else info
     return status_text(release,confirmed_current(value,root),value.get('state',''),value.get('available_release_seq'))
 
-def login_footer(root,component):
+def login_footer(root,component=None):
+    """Render the compact login version below the form and an adaptive developer credit."""
     import html
     import streamlit as st
-    try:label,message=release_badge(root,component)
-    except (OSError,ValueError,TypeError):label,message='SHERIF POS | 🔴','حالة الإصدار غير متاحة'
-    color = '#15803d' if '🟢' in label else '#b91c1c' if '🔴' in label else '#b45309'
-    st.markdown('<div style="position:fixed;bottom:10px;left:0;width:100%;text-align:center;font-size:16px;color:'+color+';font-weight:700;line-height:1.5;direction:rtl;pointer-events:none;z-index:25">'+html.escape(label)+'<br>'+html.escape(message)+'</div>',unsafe_allow_html=True)
+    try:
+        release=installed_source_release(root) if component is None else installed_release(root,component)
+        from central_updater import status,confirmed_current
+        state=status() if release['component']=='windows' else {}
+        confirmed=(confirmed_current(state,root) if release['component']=='windows'
+                   else server_installation_confirmed(root,release))
+        number=display_update_number(release)
+        label='SHERIF POS '+str(release['version'])+' | إصدار رقم '+str(number)
+        if confirmed:message,color='البرنامج محدث','#15803d'
+        elif state.get('state') in ('install_failed','offline_or_rejected','blocked_release'):
+            message,color='تعذر التحديث','#b91c1c'
+        elif state.get('state') in ('downloading','installing','restarting_for_update'):
+            message,color='جارٍ تحديث البرنامج','#b45309'
+        else:message,color='حالة الإصدار غير متاحة','#b45309'
+    except (OSError,ValueError,TypeError):
+        label='SHERIF POS'
+        message,color='حالة الإصدار غير متاحة','#b45309'
+    st.markdown(
+        '<div class="sherif-login-release" dir="rtl"><span>'+html.escape(label)+'</span>'
+        '<span style="color:'+color+'">'+html.escape(message)+'</span></div>'
+        '<div class="sherif-developer-credit" dir="ltr">Developed by Eng. Sherif Farouk | 00218931050639</div>'
+        '<style>.sherif-login-release{margin:10px auto 0;text-align:center;display:flex;gap:.35rem;flex-direction:column;align-items:center;font-size:17px;font-weight:700;line-height:1.45;color:var(--text-color,#111827)}'
+        '.sherif-developer-credit{position:fixed;bottom:40px;left:0;width:100%;text-align:center;font:600 13px Arial,sans-serif;color:var(--text-color,#111827);background:transparent;line-height:20px;pointer-events:none;z-index:25}</style>',
+        unsafe_allow_html=True)
+    st.html('''<script>(()=>{const el=document.querySelector('.sherif-developer-credit');if(!el)return;const lum=c=>{const m=c.match(/[0-9.]+/g);if(!m||m.length<3)return 1;const v=m.slice(0,3).map(Number).map(x=>{x/=255;return x<=.04045?x/12.92:Math.pow((x+.055)/1.055,2.4)});return .2126*v[0]+.7152*v[1]+.0722*v[2]};const set=()=>{let n=el;while(n&&getComputedStyle(n).backgroundColor.includes('0)'))n=n.parentElement;const bg=n?getComputedStyle(n).backgroundColor:'rgb(255,255,255)';el.style.color=lum(bg)<.42?'#ffffff':'#111827'};set();new MutationObserver(set).observe(document.documentElement,{attributes:true,subtree:true,attributeFilter:['class','style','data-theme']})})();</script>''',unsafe_allow_javascript=True)
+

@@ -126,10 +126,12 @@ try:
   if close_state['allowed']:return True
   try:
    import central_updater
-   return bool(central_updater.request_program_exit(ROOT))
+   central_updater.request_program_exit(ROOT)
   except Exception:
    logging.getLogger('sherif.desktop').exception('Unable to close safely')
-   return False
+  # pywebview cancels a closing event when a handler returns False. Keep the
+  # window visible until the guarded Streamlit shutdown calls close_window().
+  return False
  # Streamlit runs in a worker thread; signal handlers can only be installed in
  # Python's main thread. The UI close event invokes the existing safe shutdown.
  bootstrap._set_up_signal_handler=lambda server:None
@@ -180,7 +182,7 @@ import sys
 sys.path.insert(0,{str(deps)!r})
 sys.path.insert(0,{str(ROOT/'_BUILD_DEPS'/'webview')!r})
 binaries=[(str(p),str(p.parent.relative_to(STAGE/'compiled'))) for p in (STAGE/'compiled').rglob('*.pyd')]
-a=Analysis([{str(STAGE/'launcher.py')!r}],pathex=[{str(deps)!r},{str(ROOT/'_BUILD_DEPS'/'webview')!r}],binaries=binaries,datas=[d for d in ([({str(METADATA)!r},'.')]+{worker_datas!r}+collect_data_files('streamlit')+copy_metadata('streamlit')+copy_metadata('altair')+collect_data_files('barcode')+copy_metadata('python-barcode')+collect_data_files('webview')+copy_metadata('pywebview')) if Path(d[0]).suffix.casefold() not in {'.py','.pyw','.pyx','.pyi'}],hiddenimports=['webview','webview.event','webview.platforms.winforms','webview.platforms.edgechromium','clr','clr_loader','pythonnet','bottle','proxy_tools','streamlit.web.bootstrap','streamlit.runtime.scriptrunner.magic_funcs','psycopg2.pool','cryptography.hazmat.primitives.serialization','cryptography.hazmat.primitives.asymmetric.ed25519','barcode.codex','barcode.charsets.code128','PIL.ImageFont','PIL.ImageDraw','sqlite3','ssl','msvcrt','pandas','numpy','openpyxl','qrcode','requests','bcrypt','reportlab'],excludes=['views','main','offline_store','branch_auth','auto_sync','Cython','Cython.Compiler','cython'],noarchive=False)
+a=Analysis([{str(STAGE/'launcher.py')!r}],pathex=[{str(deps)!r},{str(ROOT/'_BUILD_DEPS'/'webview')!r}],binaries=binaries,datas=[d for d in ([({str(METADATA)!r},'.')]+{worker_datas!r}+collect_data_files('streamlit')+copy_metadata('streamlit')+copy_metadata('altair')+collect_data_files('barcode')+copy_metadata('python-barcode')+collect_data_files('webview')+copy_metadata('pywebview')) if Path(d[0]).suffix.casefold() not in {'.py','.pyw','.pyx','.pyi'}],hiddenimports=['webview','webview.event','webview.platforms.winforms','webview.platforms.edgechromium','clr','clr_loader','pythonnet','bottle','proxy_tools','streamlit.web.bootstrap','streamlit.runtime.scriptrunner.magic_funcs','psycopg2.pool','cryptography.hazmat.primitives.asymmetric.ed25519','cryptography.hazmat.primitives.serialization','barcode.codex','barcode.charsets.code128','PIL.ImageFont','PIL.ImageDraw','sqlite3','ssl','msvcrt','pandas','numpy','openpyxl','qrcode','requests','bcrypt','reportlab'],excludes=['views','main','offline_store','branch_auth','auto_sync','Cython','Cython.Compiler','cython'],noarchive=False)
 a.datas=[entry for entry in a.datas if not entry[0].casefold().endswith(('.py','.pyw','.pyx','.pyi'))]
 pyz=PYZ(a.pure)
 exe=EXE(pyz,a.scripts,a.binaries,a.datas,[],name='pos',debug=False,strip=False,upx=False,console=False)
@@ -191,3 +193,4 @@ if r.returncode:raise RuntimeError('PyInstaller failed; see pyinstaller.log')
 out=DIST/'pos.exe'
 if not out.is_file():raise RuntimeError('Onefile executable missing')
 print('ONEFILE candidate:',out,flush=True)
+
