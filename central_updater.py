@@ -1005,7 +1005,7 @@ def mark_update_healthy(root=ROOT):
             and Path(root).resolve()==ROOT.resolve()):
         from release_info import release_metadata
         identity=release_metadata(read_json(root/'APP_VERSION.json'))
-        atomic_json(root/'.updates/sherif/health-'+nonce+'.json',
+        atomic_json(root / '.updates' / 'sherif' / ('health-' + nonce + '.json'),
                     dict(identity,nonce=nonce,pid=os.getpid(),parent_pid=os.getppid(),state='ready'))
     path = root / ".updates" / "transaction.json"
     journal = read_json(path)
