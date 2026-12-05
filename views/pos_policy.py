@@ -99,8 +99,10 @@ def connection(state,source_factory,real_factory):
     source=source_factory()
     try:
         owner=actor(source,state.get('user_id'))
+        from sherif_cloud_connection import cloud_storage_enabled
+        cloud_mode=cloud_storage_enabled()
         local_super=False
-        if owner['role']=='Super_Admin':
+        if owner['role']=='Super_Admin' and not cloud_mode:
             from sherif_local_identity import local_identity, authorized_branch
             if local_identity(source):
                 authorized_branch(source,owner['id'])

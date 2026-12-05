@@ -164,6 +164,9 @@ def _pos_actor():
 
 def get_pos_connection(*args,**kwargs):
     from views.pos_policy import connection
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return connection(st.session_state, get_db_connection, lambda: (get_db_connection(), 'online'))
     return connection(st.session_state,get_db_connection,lambda:_real_pos_connection(*args,**kwargs))
 
 
@@ -190,16 +193,22 @@ def get_current_shift_number(conn,branch_id):
 @st.fragment(run_every='5s')
 def _watch_current_shift(branch_id,shown_shift):
     if _pos_actor()['role']!='Cashier':return
+    from sherif_cloud_connection import cloud_storage_enabled
+    cloud_mode = cloud_storage_enabled()
     conn=None
     try:
         from views.branch_shift_state import effective_current_shift
-        conn=get_local_connection(queue_writes=False)
+        conn=get_db_connection() if cloud_mode else get_local_connection(queue_writes=False)
         current=effective_current_shift(conn,branch_id)
         from views.branch_shift_state import sale_hold_reason
-        shift_hold=sale_hold_reason(conn,branch_id,shown_shift)
-        hold=conn.execute("SELECT 1 FROM local_meta WHERE key='branch_reset_guard'").fetchone()
-        reset_row=conn.execute('SELECT value FROM local_meta WHERE key=?',('last_branch_reset:'+str(int(branch_id)),)).fetchone()
-        reset_id=json.loads(reset_row[0])['reset_id'] if reset_row else None
+        shift_hold = None if cloud_mode else sale_hold_reason(conn,branch_id,shown_shift)
+        if cloud_mode:
+            hold = None
+            reset_id = None
+        else:
+            hold=conn.execute("SELECT 1 FROM local_meta WHERE key='branch_reset_guard'").fetchone()
+            reset_row=conn.execute('SELECT value FROM local_meta WHERE key=?',('last_branch_reset:'+str(int(branch_id)),)).fetchone()
+            reset_id=json.loads(reset_row[0])['reset_id'] if reset_row else None
     except Exception:return
     finally:
         if conn is not None:conn.close()
@@ -207,6 +216,8 @@ def _watch_current_shift(branch_id,shown_shift):
 
 @st.fragment(run_every='5s')
 def _watch_branch_admin_hold():
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled(): return
     conn=get_local_connection(queue_writes=False)
     try:hold=conn.execute("SELECT 1 FROM local_meta WHERE key='branch_reset_guard'").fetchone()
     finally:conn.close()
@@ -228,6 +239,11 @@ def _can_use_sale_draft(conn, branch_id):
 
 
 def _bind_sale_draft(conn, branch_id):
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        st.session_state['_sale_draft_scope'] = ('cloud', st.session_state.get('user_id'), int(branch_id))
+        st.session_state['_sale_draft_record'] = None
+        return
     if not _can_use_sale_draft(conn, branch_id): return
     reset_row=conn.execute('SELECT value FROM local_meta WHERE key=?',('last_branch_reset:'+str(int(branch_id)),)).fetchone()
     reset_id=json.loads(reset_row[0])['reset_id'] if reset_row else None
@@ -263,6 +279,9 @@ def _bind_sale_draft(conn, branch_id):
 
 def _persist_sale_draft():
     _validated_role()
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return
     from offline_store import sale_draft_scope, save_sale_draft
     conn = get_local_connection()
     try:
@@ -287,7 +306,9 @@ def _persist_sale_draft():
 
 
 def _claim_cashier_draft(conn, branch_id):
-    if getattr(conn,"virtual_pos",False):return None,{"state":"open"}
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled() or getattr(conn,"virtual_pos",False):
+        return None,{"state":"open"}
     from offline_store import sale_draft_scope, claim_sale_draft
     scope = sale_draft_scope(conn, branch_id, st.session_state.get('user_id'))
     if st.session_state.get('_sale_draft_scope') != scope or st.session_state.get('_sale_draft_save_failed'):
@@ -316,6 +337,9 @@ def ensure_cart():
 # ============================================================
 
 def ensure_inventory_batches_table(conn):
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return
     """
     تجهيز جدول دفعات الصلاحية فقط إذا لم يكن موجوداً.
     لا يغيّر منطق POS الحالي ولا بيانات الفواتير.
@@ -633,7 +657,8 @@ def add_missing_item_dialog(scanned_code, b_id):
     try:
         conn, _pos_mode = get_pos_connection(actor_id=st.session_state.get('user_id'))
 
-        if conn.execute("SELECT 1 FROM local_meta WHERE key='branch_reset_guard'").fetchone():
+        from sherif_cloud_connection import cloud_storage_enabled
+        if not cloud_storage_enabled() and conn.execute("SELECT 1 FROM local_meta WHERE key='branch_reset_guard'").fetchone():
             st.warning('يوجد إجراء إداري معتمد للفرع قيد الاستكمال. بياناتك المعلقة محفوظة؛ راجع المسؤول قبل البيع.')
             _watch_branch_admin_hold()
             return
@@ -1103,14 +1128,21 @@ def checkout_payment_dialog(
         if not confirm_invoice:
             return
 
-        from offline_store import begin_pos_priority
-        begin_pos_priority()
-        _pos_priority_held = True
+        from sherif_cloud_connection import cloud_storage_enabled
+        _cloud_pos_mode = cloud_storage_enabled()
+        if not _cloud_pos_mode:
+            from offline_store import begin_pos_priority
+            begin_pos_priority()
+            _pos_priority_held = True
         owner=_pos_actor()
         if owner['role']=='Cashier':
-            from views.branch_shift_state import registered_pos_branch
-            if registered_pos_branch(conn,owner['id'])[0]!=int(b_id):raise PermissionError('البيع الحقيقي مقصور على فرع الكاشير والجهاز المسجل')
-        elif not getattr(conn,'virtual_pos',False):
+            if _cloud_pos_mode:
+                if int(owner.get('branch_id') or -1) != int(b_id):
+                    raise PermissionError('حساب الكاشير غير تابع للفرع المحدد.')
+            else:
+                from views.branch_shift_state import registered_pos_branch
+                if registered_pos_branch(conn,owner['id'])[0]!=int(b_id):raise PermissionError('البيع الحقيقي مقصور على فرع الكاشير والجهاز المسجل')
+        elif not getattr(conn,'virtual_pos',False) and not _cloud_pos_mode:
             if owner['role']!='Super_Admin':raise PermissionError('تعذر اعتماد سياق POS لهذا الحساب؛ أعد فتح شاشة البيع')
             from sherif_local_identity import authorized_branch
             if authorized_branch(conn,owner['id'])['branch_id']!=int(b_id):raise PermissionError('البيع خارج فرع الجهاز غير مسموح')
@@ -1136,7 +1168,7 @@ def checkout_payment_dialog(
 
         owner=_pos_actor()
         if owner['role']=='Cashier' and getattr(conn,'virtual_pos',False):raise PermissionError('تغير سياق البيع؛ أعد فتح شاشة POS')
-        if owner['role']!='Cashier' and not getattr(conn,'virtual_pos',False):
+        if owner['role']!='Cashier' and not getattr(conn,'virtual_pos',False) and not _cloud_pos_mode:
             from sherif_local_identity import authorized_branch
             if owner['role']!='Super_Admin' or authorized_branch(conn,owner['id'])['branch_id']!=int(b_id):raise PermissionError('تغير سياق البيع؛ أعد فتح شاشة POS')
 
@@ -1304,10 +1336,15 @@ def checkout_payment_dialog(
         ).fetchone()
 
         inv_id = invoice_row["id"]
-        from offline_store import claim_windows_invoice_number
         from sherif_local_identity import MODE_KEY, authorized_branch
-        local_marker=conn.execute('SELECT 1 FROM local_meta WHERE key=?',(MODE_KEY,)).fetchone()
+        if _cloud_pos_mode:
+            local_marker = None
+        else:
+            from offline_store import claim_windows_invoice_number
+            local_marker=conn.execute('SELECT 1 FROM local_meta WHERE key=?',(MODE_KEY,)).fetchone()
         if getattr(conn,'virtual_pos',False): reserved_number=conn.next_number()
+        elif _cloud_pos_mode:
+            reserved_number=f"SH-{int(b_id):04d}-{int(inv_id):010d}"
         elif local_marker:
             binding=authorized_branch(conn,st.session_state.get('user_id'))
             generated=conn.execute('SELECT invoice_number,source_device_id FROM invoices WHERE id=?',(inv_id,)).fetchone()
@@ -1447,7 +1484,7 @@ def checkout_payment_dialog(
                 pay_method,
             "account_statement": invoice_details.get("account_statement")
         }
-        if not getattr(conn,'virtual_pos',False):
+        if not getattr(conn,'virtual_pos',False) and not _cloud_pos_mode:
             from offline_store import complete_sale_draft
             complete_sale_draft(conn, _draft_scope, _checkout_draft, inv_id, _draft_print_data)
         conn.commit()
@@ -1507,6 +1544,9 @@ def checkout_payment_dialog(
 # ============================================================
 
 def _request_background_sync(reason):
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return
     try:
         from auto_sync import request_sync
         request_sync(reason)
@@ -2070,6 +2110,9 @@ def get_shift_supplier_payments_total(conn, branch_id, shift_num, report_date):
 
 
 def _ensure_shift_finance_schema(conn):
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return
     conn.execute("""CREATE TABLE IF NOT EXISTS shift_closures(
         id INTEGER PRIMARY KEY AUTOINCREMENT, branch_id INTEGER NOT NULL, shift_date TEXT NOT NULL, shift_number INTEGER NOT NULL,
         gross_sales REAL DEFAULT 0, net_sales REAL DEFAULT 0, cash_amount REAL DEFAULT 0, card_amount REAL DEFAULT 0,
@@ -2098,7 +2141,9 @@ def _post_shift_close_to_treasury(conn, branch_id, branch_name, shift_date, shif
     identity=conn.execute('SELECT shift_uuid,source_device_id FROM invoices WHERE branch_id=? AND local_shift_number=? AND shift_uuid IS NOT NULL LIMIT 1',(branch_id,int(shift_num))).fetchone()
     if identity:
         conn.execute('UPDATE shift_closures SET shift_uuid=?,device_id=? WHERE id=?',(identity['shift_uuid'],identity['source_device_id'],closure_id))
-    conn.execute("INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)",('last_shift_number:'+str(branch_id),str(int(shift_num))))
+    from sherif_cloud_connection import cloud_storage_enabled
+    if not cloud_storage_enabled():
+        conn.execute("INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)",('last_shift_number:'+str(branch_id),str(int(shift_num))))
     # كل الفروع ترحّل إلى خزينة مركزية واحدة في المخزن الرئيسي،
     # مع الاحتفاظ بالفرع المصدر داخل حركة الخزينة.
     tr=conn.execute("SELECT id FROM treasuries WHERE treasury_type='company' ORDER BY id LIMIT 1").fetchone()
@@ -2199,6 +2244,8 @@ def show_page():
     from views.pos_policy import clear_disposed_state
     clear_disposed_state(st.session_state)
     _validated_role()
+    from sherif_cloud_connection import cloud_storage_enabled
+    _cloud_pos_mode = cloud_storage_enabled()
     role = _pos_actor()['role']
     is_cashier = role == "Cashier"
 
@@ -2492,14 +2539,20 @@ def show_page():
             b_id=st.selectbox('الفرع',list(labels),format_func=lambda value:labels[value],key='pos_branch_selection')
             branch_name_display=labels[b_id]
         else:
-            from views.branch_shift_state import registered_pos_branch
-            b_id,branch_name_display=registered_pos_branch(conn,st.session_state.get('user_id'))
-            st.caption('فرع هذا الجهاز: '+branch_name_display)
+            if _cloud_pos_mode:
+                branch_row=conn.execute('SELECT id,branch_name FROM branches WHERE id=? AND is_active=1',(st.session_state.get('branch_id'),)).fetchone()
+                if not branch_row:st.error('حساب الكاشير غير مرتبط بفرع نشط');return
+                b_id,branch_name_display=int(branch_row['id']),str(branch_row['branch_name'])
+                st.caption('الفرع: '+branch_name_display)
+            else:
+                from views.branch_shift_state import registered_pos_branch
+                b_id,branch_name_display=registered_pos_branch(conn,st.session_state.get('user_id'))
+                st.caption('فرع هذا الجهاز: '+branch_name_display)
             st.session_state['branch_id']=b_id
         st.session_state['_pos_branch_id']=b_id
 
         current_shift_num = get_current_shift_number(conn, b_id)
-        if is_cashier:
+        if is_cashier and not _cloud_pos_mode:
             from views.branch_shift_state import sale_hold_reason
             shift_hold=sale_hold_reason(conn,b_id,current_shift_num)
             if shift_hold:
@@ -2561,15 +2614,28 @@ def show_page():
                 use_container_width=True
             ):
 
-                from offline_store import acknowledge_transfers
                 try:
-                    acknowledge_transfers([pt['id'] for pt in pending_logs], b_id, username)
+                    if _cloud_pos_mode:
+                        conn.execute('BEGIN')
+                        for pt in pending_logs:
+                            current=conn.execute('SELECT status,to_branch_id FROM transfer_logs WHERE id=? FOR UPDATE',(int(pt['id']),)).fetchone()
+                            if not current or int(current['to_branch_id'])!=int(b_id) or current['status']!='بانتظار تأكيد الكاشير':
+                                raise ValueError('حالة التزويد تغيرت؛ حدّث الشاشة قبل تأكيد الاستلام.')
+                        for pt in pending_logs:
+                            conn.execute('UPDATE transfer_logs SET status=?,received_by=? WHERE id=?',
+                                ('مكتملة ومستلمة بواسطة الكاشير: '+username,username,int(pt['id'])))
+                        conn.commit()
+                    else:
+                        from offline_store import acknowledge_transfers
+                        acknowledge_transfers([pt['id'] for pt in pending_logs], b_id, username)
                 except Exception as e:
+                    conn.rollback()
                     show_operation_error(e, announce=True, context='views/pos.py:2526')
                     st.stop()
 
-                _request_background_sync('transfer_receipt')
-                notify_success('تم حفظ تأكيد الاستلام محلياً؛ المزامنة تعمل في الخلفية.')
+                if not _cloud_pos_mode:
+                    _request_background_sync('transfer_receipt')
+                notify_success('تم تأكيد استلام التزويد.')
                 st.rerun()
 
             st.stop()
@@ -3465,7 +3531,8 @@ def show_page():
             # فواتير المبيعات
             # ------------------------------------------------
             if archive_action == "🧾 فاتورة مبيعات سابقة":
-                _history_row=conn.execute('SELECT value FROM local_meta WHERE key=?',('replacement_history:'+str(int(b_id)),)).fetchone()
+                from sherif_cloud_connection import cloud_storage_enabled
+                _history_row=None if cloud_storage_enabled() else conn.execute('SELECT value FROM local_meta WHERE key=?',('replacement_history:'+str(int(b_id)),)).fetchone()
                 if _history_row:
                     _history=json.loads(_history_row[0])
                     with st.expander('فواتير الجهاز السابق المؤكدة قبل الاستبدال'):

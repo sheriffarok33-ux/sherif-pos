@@ -56,3 +56,26 @@ def connect_cloud(secrets=None, environ=None):
         return psycopg2.connect(url, sslmode='verify-full', connect_timeout=10)
     except psycopg2.Error:
         raise CloudConfigurationError('SHERIF Cloud database connection failed') from None
+
+
+def cloud_storage_enabled(secrets=None, environ=None, platform=None):
+    """Select PostgreSQL for Online/Linux and retain SQLite on Windows.
+
+    SHERIF_STORAGE_BACKEND=sqlite is reserved for explicit local development.
+    A missing PostgreSQL URL never falls back to ephemeral SQLite on Online.
+    """
+    environ = os.environ if environ is None else environ
+    platform = os.name if platform is None else platform
+    if platform == 'nt':
+        return False
+    if secrets is None:
+        try:
+            import streamlit as st
+            secrets = st.secrets
+        except Exception:
+            secrets = {}
+    backend = environ.get('SHERIF_STORAGE_BACKEND')
+    if not backend and isinstance(secrets, Mapping):
+        backend = secrets.get('SHERIF_STORAGE_BACKEND')
+    backend = str(backend or '').strip().lower()
+    return backend not in ('sqlite', 'local', 'standalone')

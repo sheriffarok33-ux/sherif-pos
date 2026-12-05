@@ -40,6 +40,9 @@ def _as_date(value):
     return None
 
 def ensure_inventory_columns():
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return
     conn = None
     try:
         # Schema maintenance is local-only and must never enter sync_queue.
