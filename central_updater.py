@@ -1364,7 +1364,18 @@ def startup_update_handoff(root=ROOT):
     if not worker.is_file():
         return False
     stage = checked_path(root, '.updates/sherif')
-    if checked_path(root, '.updates/sherif/transaction.json').is_file():
+    transaction=checked_path(root, '.updates/sherif/transaction.json')
+    if transaction.is_file():
+        # The signed trial image must start once so it can emit its health marker.
+        # An interrupted/non-trial launch still delegates rollback to the worker.
+        nonce=os.environ.get('SHERIF_UPDATE_HEALTH_NONCE','')
+        if re.fullmatch(r'[a-f0-9]{32}',nonce):
+            current=checked_path(root,'pos.exe')
+            journal=read_json(transaction)
+            if (Path(sys.executable).resolve()==current.resolve()
+                    and re.fullmatch(r'[a-f0-9]{64}',str(journal.get('new_sha256','')))
+                    and hashlib.sha256(current.read_bytes()).hexdigest()==journal['new_sha256']):
+                return False
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         subprocess.Popen([str(worker), '--root', str(root), '--owner-pid', str(os.getpid()),
                           '--recover-after-startup-exit'], cwd=str(root), stdin=subprocess.DEVNULL,

@@ -1,8 +1,13 @@
 import builtins
+import hashlib
+import json
+import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from pathlib import PosixPath
 import central_updater as updater
@@ -120,5 +125,23 @@ class CloseTests(unittest.TestCase):
              patch.object(updater,'schedule_sherif_after_exit',return_value=True) as schedule:
             self.assertTrue(updater.startup_update_handoff(root))
         schedule.assert_called_once_with(root.resolve(),clean_exit=True)
+
+    def test_signed_update_trial_starts_before_recovery_handoff(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            stage=root/'.updates'/'sherif'
+            stage.mkdir(parents=True)
+            image=b'current signed trial executable'
+            executable=root/'pos.exe'
+            executable.write_bytes(image)
+            (root/'SHERIF_update_worker.exe').write_bytes(b'MZ-worker')
+            (stage/'transaction.json').write_text(json.dumps({
+                'new_sha256':hashlib.sha256(image).hexdigest()
+            }),encoding='utf-8')
+            with patch.object(updater,'Path',PosixPath), patch.object(updater.os,'name','nt'), \
+                 patch.object(updater.sys,'frozen',True,create=True), \
+                 patch.object(updater.sys,'executable',str(executable)), \
+                 patch.dict(os.environ,{'SHERIF_UPDATE_HEALTH_NONCE':'a'*32}):
+                self.assertFalse(updater.startup_update_handoff(root))
 
 if __name__=='__main__':unittest.main()
