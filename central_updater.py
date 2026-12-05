@@ -1731,6 +1731,19 @@ def session_idle_reason(sessions,closing=False,discard_virtual=False,updating=Fa
     return None
 
 
+def explicit_close_write_busy(runtime):
+    """Only a financial write already in progress may defer an explicit close."""
+    store=sys.modules.get('offline_store')
+    active=getattr(store,'_POS_PRIORITY_EVENT',None) if store is not None else None
+    if active is not None and active.is_set():return True
+    for info in runtime._session_mgr.list_sessions():
+        state=info.session.session_state
+        try:
+            if state['_sale_in_progress']:return True
+        except KeyError:pass
+    return False
+
+
 def windows_idle_seconds():
     import ctypes
     from ctypes import wintypes
@@ -1781,36 +1794,28 @@ def installation_sessions(runtime):
 def try_idle_shutdown(root, runtime, recovery=False, explicit=False):
     import builtins
     if quiescing():return True
+    explicit_close=bool(explicit and getattr(builtins,'_abuzaid_program_exit_requested',False))
     # A quiet keyboard or a stale health file is never permission to stop POS.
-    if not _SCHEDULED and not (explicit and getattr(builtins,'_abuzaid_program_exit_requested',False)):
+    if not _SCHEDULED and not explicit_close:
         _STATUS['idle_blocked_by']='no_authorized_exit';return False
     browser_closing=bool(getattr(builtins,"_abuzaid_browser_close_requested",False))
-    # Persisted queues are audited, not mistaken for a live sale.
-    reason=session_idle_reason((installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions()),closing=browser_closing,discard_virtual=explicit,updating=_SCHEDULED)
-    if reason:_STATUS['idle_blocked_by']=reason;return False
+    if explicit_close:
+        # Streamlit's connected session remains active until Runtime.stop().
+        # Durable drafts/outbox and network/update checks are safe to resume.
+        if explicit_close_write_busy(runtime):_STATUS['idle_blocked_by']='active_financial_write';return False
+    else:
+        reason=session_idle_reason(installation_sessions(runtime),closing=browser_closing,discard_virtual=explicit,updating=_SCHEDULED)
+        if reason:_STATUS['idle_blocked_by']=reason;return False
     store=sys.modules.get('offline_store')
-    if store is None and not recovery:_STATUS['idle_blocked_by']='application_initializing';return False
-    held=[]
+    if store is None and not (recovery or explicit_close):_STATUS['idle_blocked_by']='application_initializing';return False
     try:
         sync=sys.modules.get('auto_sync')
-        if sync is not None:
-            lock=getattr(sync,'_LOCK',None)
-            if lock is None or not lock.acquire(blocking=False):
-                _STATUS['idle_blocked_by']='shutdown_state_busy';return False
-            held.append(lock)
-        # Queues are durable in SQLite. Do not wait for HTTP or the serialized sync cycle.
-        for name in (('_LOCK',) if store is not None else ()):
-            lock=getattr(store,name,None)
-            if lock is None or not lock.acquire(blocking=False):
-                _STATUS['idle_blocked_by']='synchronization_running';return False
-            held.append(lock)
-        if browser_closing:
-            if runtime._session_mgr.list_active_sessions() or not durable_carts_match(root,(installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions())):return False
-        elif _SCHEDULED:
+        if not explicit_close:
+            # Update replacement retains its stricter idle checks; explicit close
+            # never waits on the synchronization thread or its SQLite locks.
+            reason=session_idle_reason(installation_sessions(runtime),closing=browser_closing,discard_virtual=explicit,updating=_SCHEDULED)
+            if reason:_STATUS['idle_blocked_by']=reason;return False
             if not durable_carts_match(root,installation_sessions(runtime)):_STATUS['idle_blocked_by']='unpersisted_active_cart';return False
-        # Durable drafts and queued financial operations survive process restart.
-        # Recheck scripts after locking out synchronization; never stop an executing sale.
-        if session_idle_reason((installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions()),closing=browser_closing,discard_virtual=explicit,updating=_SCHEDULED):return False
         builtins._abuzaid_update_quiescing=True
         _STATUS.update(state='restarting_for_update',idle_blocked_by='')
         if sync is not None:
@@ -1822,18 +1827,9 @@ def try_idle_shutdown(root, runtime, recovery=False, explicit=False):
     except Exception:
         if quiescing():builtins._abuzaid_update_quiescing=False
         raise
-    finally:
-        for lock in reversed(held):lock.release()
-
-
-
 
 def finish_stopped_update(root, runtime):
-    """Exit only this frozen EXE after its idle-approved runtime fully stopped.
-
-    No external PID is terminated. All normal sale/sync/draft guards remain in
-    force, and the waiting signed installer still verifies exit code and ticket.
-    """
+    """Exit this frozen EXE after Runtime stopped and any signed ticket is certified."""
     root=Path(root).resolve()
     if (os.name!='nt' or not getattr(sys,'frozen',False)
             or Path(sys.executable).resolve() not in (root/'AbuZaidPOS.exe',root/'pos.exe')
@@ -1844,53 +1840,39 @@ def finish_stopped_update(root, runtime):
     if (not stopped.done() or stopped.cancelled() or stopped.exception() is not None
             or getattr(getattr(runtime,'state',None),'name',None)!='STOPPED'):return False
     browser_closing=bool(getattr(builtins,"_abuzaid_browser_close_requested",False))
-    if session_idle_reason((installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions()),closing=browser_closing,discard_virtual=bool(getattr(builtins,'_abuzaid_program_exit_requested',False)),updating=_SCHEDULED):return False
+    explicit_close=bool(getattr(builtins,'_abuzaid_program_exit_requested',False))
+    if explicit_close:
+        if explicit_close_write_busy(runtime):return False
+    elif session_idle_reason(installation_sessions(runtime),closing=browser_closing,updating=_SCHEDULED):return False
     store=sys.modules.get('offline_store')
-    if store is None:return False
-    held=[]
-    try:
-        sync=sys.modules.get('auto_sync')
-        if sync is not None:
-            lock=getattr(sync,'_LOCK',None)
-            if lock is None or not lock.acquire(blocking=False):return False
-            held.append(lock)
-            if not sync._STOP.is_set():return False
-        for name in ('_LOCK',):
-            lock=getattr(store,name,None)
-            if lock is None or not lock.acquire(blocking=False):return False
-            held.append(lock)
-        if browser_closing:
-            if runtime._session_mgr.list_active_sessions() or not durable_carts_match(root,(installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions())):return False
-        elif _SCHEDULED:
-            if not durable_carts_match(root,installation_sessions(runtime)):return False
-        # Durable drafts and outbox entries are intentionally preserved.
-        if session_idle_reason((installation_sessions(runtime) if _SCHEDULED else runtime._session_mgr.list_sessions()),closing=browser_closing,discard_virtual=bool(getattr(builtins,'_abuzaid_program_exit_requested',False)),updating=_SCHEDULED):return False
-        if _SCHEDULED:
-            current_ticket=getattr(builtins,'_abuzaid_update_exit_ticket',None)
-            if not current_ticket:return False
-            ticket=Path(current_ticket)
-            if (ticket.parent.resolve()!=root/'.updates' or not ticket.name.startswith('exit-'+str(os.getpid())+'-')
-                    or not ticket.name.endswith('.json')):return False
-            ticket=checked_path(root,'.updates/'+ticket.name)
-            info=read_json(ticket)
-            if (info.get('pid')!=os.getpid() or info.get('action') not in ('apply','rollback')
-                    or info.get('clean_exit') is not False or type(info.get('restart')) is not bool
-                    or set(info)-{'pid','action','clean_exit','restart','purpose'}
-                    or info.get('purpose') not in (None,'runtime-restart')
-                    or (info.get('purpose')=='runtime-restart' and (info['action']!='apply' or not info['restart']))):return False
-            # Saved pending operations may close offline, but must not certify an install.
-            info['clean_exit']=True
-            atomic_json(ticket,info)
-        closer=getattr(builtins,'_abuzaid_close_desktop_window',None)
-        if callable(closer):closer()
-        for stream in (sys.stdout,sys.stderr):
-            try:stream.flush()
-            except Exception:pass
-        os._exit(0)
-        return True  # Reached only by the isolated test's exit stub.
-    finally:
-        for lock in reversed(held):lock.release()
-
+    if store is None and not explicit_close:return False
+    sync=sys.modules.get('auto_sync')
+    if sync is not None and not sync._STOP.is_set():return False
+    if not explicit_close:
+        if not durable_carts_match(root,installation_sessions(runtime)):return False
+    if _SCHEDULED:
+        current_ticket=getattr(builtins,'_abuzaid_update_exit_ticket',None)
+        if not current_ticket:return False
+        ticket=Path(current_ticket)
+        if (ticket.parent.resolve()!=root/'.updates' or not ticket.name.startswith('exit-'+str(os.getpid())+'-')
+                or not ticket.name.endswith('.json')):return False
+        ticket=checked_path(root,'.updates/'+ticket.name)
+        info=read_json(ticket)
+        if (info.get('pid')!=os.getpid() or info.get('action') not in ('apply','rollback')
+                or info.get('clean_exit') is not False or type(info.get('restart')) is not bool
+                or set(info)-{'pid','action','clean_exit','restart','purpose'}
+                or info.get('purpose') not in (None,'runtime-restart')
+                or (info.get('purpose')=='runtime-restart' and (info['action']!='apply' or not info['restart']))):return False
+        # Saved pending operations may close offline, but must not certify an install.
+        info['clean_exit']=True
+        atomic_json(ticket,info)
+    closer=getattr(builtins,'_abuzaid_close_desktop_window',None)
+    if callable(closer):closer()
+    for stream in (sys.stdout,sys.stderr):
+        try:stream.flush()
+        except Exception:pass
+    os._exit(0)
+    return True  # Reached only by the isolated test's exit stub.
 
 def arm_stopped_update_exit(root,runtime):
     """Keep the launcher alive until its guarded exit is certified or refused."""
@@ -2330,25 +2312,19 @@ def request_program_exit(root=ROOT):
     import builtins
     from streamlit.runtime import Runtime
     runtime=Runtime.instance()
-    for info in runtime._session_mgr.list_sessions():
-        state=info.session.session_state
-        # A committed receipt, durable cart draft, and sync queue are recoverable.
-        # Only an active write or failed draft persistence may block closing.
-        flags=('_sale_in_progress','_sale_draft_save_failed','_update_operation_in_progress')
-        for key in flags:
-            try:
-                if state[key]:raise ValueError('جارٍ حفظ عملية؛ انتظر اكتمال الحفظ ثم أغلق البرنامج.')
-            except KeyError:pass
     current=getattr(builtins,'_abuzaid_explicit_exit_thread',None)
     if current is not None and current.is_alive():return True
     _explicit_exit_ticket(root)
     builtins._abuzaid_program_exit_requested=True
     builtins._abuzaid_browser_close_requested=True
     def close_when_safe():
-        # Keep the window visible only while an active script or short local write guard is busy.
+        # Keep the window visible only while an actual sale transaction is writing.
         deadline=time.monotonic()+45
         while time.monotonic()<deadline:
             try:
+                if explicit_close_write_busy(runtime):
+                    _STATUS['idle_blocked_by']='active_financial_write'
+                    time.sleep(0.2);continue
                 if try_idle_shutdown(root,runtime,explicit=True):return
             except Exception as exc:_STATUS['shutdown_error_type']=type(exc).__name__
             time.sleep(0.2)
@@ -2360,7 +2336,6 @@ def request_program_exit(root=ROOT):
     current=threading.Thread(target=close_when_safe,name='abuzaid-explicit-exit',daemon=True)
     builtins._abuzaid_explicit_exit_thread=current;current.start()
     return True
-
 
 def request_safe_exit():
     request_program_exit(ROOT)
