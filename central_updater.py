@@ -1019,6 +1019,11 @@ def mark_update_healthy(root=ROOT):
 
 def _local_db_for(root):
     from sherif_paths import local_db
+    requested = Path(root).resolve()
+    # Frozen app modules live under PyInstaller's extraction directory while
+    # SHERIF_DATA_DIR points to the persistent client data directory.
+    if os.environ.get("SHERIF_DATA_DIR") and requested == ROOT.resolve():
+        return local_db()
     return local_db(root)
 
 
