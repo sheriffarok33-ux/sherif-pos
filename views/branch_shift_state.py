@@ -45,6 +45,14 @@ def cache_state(conn,state,branch_id,device_id):
 
 def effective_current_shift(conn,branch_id):
     branch_id=int(branch_id)
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        row=conn.execute('SELECT COALESCE(MAX(shift_number),0) FROM shift_closures WHERE branch_id=?',(branch_id,)).fetchone()
+        return max(1,int(row[0] or 0)+1)
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        row=conn.execute('SELECT COALESCE(MAX(shift_number),0) FROM shift_closures WHERE branch_id=?',(branch_id,)).fetchone()
+        return max(1,int(row[0] or 0)+1)
     row=conn.execute('SELECT COALESCE(MAX(shift_number),0) FROM shift_closures WHERE branch_id=?',(branch_id,)).fetchone()
     durable=conn.execute('SELECT value FROM local_meta WHERE key=?',('last_shift_number:'+str(branch_id),)).fetchone()
     local=max(int(row[0] or 0),int(durable[0] or 0) if durable else 0)+1

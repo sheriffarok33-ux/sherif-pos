@@ -1,4 +1,6 @@
 from sherif_network import server_enabled
+from sherif_cloud_connection import cloud_storage_enabled as _cloud_storage_enabled
+_SHERIF_CLOUD_ONLINE = _cloud_storage_enabled()
 import sys as _sherif_sys
 import os as _sherif_host_os
 from pathlib import Path as _SherifPath
@@ -78,15 +80,32 @@ install_message_policy()
 
 @st.cache_resource
 def initialize_app_database():
-    # Windows POS must never initialize central PostgreSQL on reruns.
+    # Windows retains its SQLite database. Online Linux uses the dedicated SHERIF PostgreSQL URL.
+    if _SHERIF_CLOUD_ONLINE:
+        initialize_database()
+        from sherif_cloud_identity import install_schema
+        conn = get_remote_connection()
+        try:
+            install_schema(conn)
+        finally:
+            conn.close()
+        return 'postgresql'
     ensure_local_schema()
-    return True
+    return 'sqlite'
 
 
-initialize_app_database()
+try:
+    _APP_STORAGE_BACKEND = initialize_app_database()
+except Exception:
+    import logging
+    logging.getLogger('sherif.database').exception('Application database initialization failed')
+    if _SHERIF_CLOUD_ONLINE:
+        st.error('قاعدة SHERIF Online غير مهيأة أو غير متاحة. يلزم ضبط SHERIF_SUPABASE_DATABASE_URL في Streamlit Secrets.')
+    else:
+        st.error('تعذر تهيئة قاعدة بيانات البرنامج.')
+    st.stop()
+
 if server_enabled() or _pos_is_local_exe: mark_update_healthy(_sherif_install_root)
-# Local-first: do not contact the central server during application startup.
-# Remote initialization/synchronization is performed only after a login attempt.
 
 
 @st.cache_data(ttl=300)
@@ -100,7 +119,7 @@ def load_appearance_settings():
     }
     conn = None
     try:
-        conn = get_local_connection()
+        conn = get_db_connection()
         rows = conn.execute("SELECT setting_key, setting_value FROM app_settings").fetchall()
         for row in rows:
             defaults[row["setting_key"]] = row["setting_value"] or ""
@@ -358,6 +377,15 @@ if not os.path.exists("item_images"):
 
 # Windows workstation assignment. Stored locally; never queued for central sync.
 def _workstation_info():
+    if _SHERIF_CLOUD_ONLINE:
+        if not st.session_state.get('logged_in'):
+            return None
+        conn = get_db_connection()
+        try:
+            from sherif_cloud_identity import cloud_branch_for_session
+            return cloud_branch_for_session(conn, st.session_state.get('user_id'), st.session_state.get('branch_id'))
+        finally:
+            conn.close()
     from branch_auth import local_device_info
     from offline_store import get_local_connection, get_device_id
     vals = local_device_info()
@@ -388,6 +416,13 @@ def _workstation_info():
 
 
 def _branch_access_error(user):
+    if _SHERIF_CLOUD_ONLINE:
+        try:
+            if user.get('role') == 'Cashier' and not int(user.get('branch_id')):
+                return 'حساب الكاشير غير مرتبط بفرع نشط.'
+        except (TypeError, ValueError):
+            return 'حساب الكاشير غير مرتبط بفرع نشط.'
+        return None
     device = _workstation_info()
     if not device:
         return 'هذا الجهاز لم يتم تعريفه بفرعه ورقم الجهاز بعد. راجع الإدارة العامة.'
@@ -806,6 +841,9 @@ def _browser_cookie_script(token=None, delete=False, cookie_name=None):
 
 
 def _remember_login():
+    # Online sessions stay in Streamlit state; never persist a temporary SQLite cookie database.
+    if _SHERIF_CLOUD_ONLINE:
+        st.rerun()
     # Cloud test sessions stay in Streamlit state; do not reload the embedded page.
     if os.name != 'nt':
         st.rerun()
@@ -823,6 +861,8 @@ def _remember_login():
 
 
 def _restore_login():
+    if _SHERIF_CLOUD_ONLINE:
+        return
     if not re.fullmatch(r'[0-9a-f]{64}',str(st.session_state.get('_auth_window_id',''))):
         return
     token = st.context.cookies.get(_auth_cookie_name(), '')
@@ -961,9 +1001,29 @@ def check_user_permission(menu_name):
     if role == "Cashier": return menu_name in ("🛒 نقطة البيع (POS)","🤖 المساعد الذكي AI")
     return False
 
+# --- Online setup uses only its configured persistent PostgreSQL database. ---
+if _SHERIF_CLOUD_ONLINE:
+    try:
+        _cloud_conn = get_remote_connection()
+        try:
+            from sherif_cloud_identity import cloud_setup_state
+            _cloud_state = cloud_setup_state(_cloud_conn)
+        finally:
+            _cloud_conn.close()
+    except Exception:
+        import logging
+        logging.getLogger('sherif.database').exception('Online setup state unavailable')
+        st.error('البيانات المركزية غير متاحة. لم يتم بدء التهيئة أو تعديل البيانات.')
+        st.stop()
+    if _cloud_state == 'empty':
+        from views.cloud_first_setup import show_cloud_first_setup
+        show_cloud_first_setup()
+        st.stop()
+    # Existing records without a tenant marker are preserved and remain login-accessible.
+
 # --- بوابة دخول SHERIF Windows ---
 # A fresh or partially prepared device always owns an online-only setup login.
-if not _workstation_info():
+if not _SHERIF_CLOUD_ONLINE and not _workstation_info():
     if not server_enabled():
         c=get_local_connection(queue_writes=False)
         try: fresh=not c.execute('SELECT 1 FROM users LIMIT 1').fetchone() and not c.execute('SELECT 1 FROM branches LIMIT 1').fetchone()
@@ -1095,7 +1155,7 @@ if not st.session_state["logged_in"]:
     _device_before_login = _workstation_info()
     if _device_before_login:
         st.caption(f"🏢 {_device_before_login['branch_name']} — جهاز رقم {_device_before_login['device_number']}")
-    else:
+    elif not _SHERIF_CLOUD_ONLINE:
         st.warning('الجهاز غير معرّف: سجل دخول السوبر أدمن لتحديد الفرع ورقم الجهاز قبل استخدام البرنامج.')
 
     # Keyboard-only login: focus username, Enter -> password, Enter -> submit.
@@ -1166,9 +1226,21 @@ if not st.session_state["logged_in"]:
         submit = st.form_submit_button("دخول", use_container_width=True)
 
         if submit:
-            from branch_auth import online_login, local_login
             user = None
-            if not server_enabled():
+            if _SHERIF_CLOUD_ONLINE:
+                _cloud_conn = get_db_connection()
+                try:
+                    from sherif_cloud_identity import authenticate_online_user
+                    user = authenticate_online_user(_cloud_conn, u_name, u_pass)
+                finally:
+                    _cloud_conn.close()
+                if user is None:
+                    st.error("تعذر تسجيل الدخول. تحقق من اسم المستخدم والرقم السري.")
+            else:
+                from branch_auth import online_login, local_login
+            if _SHERIF_CLOUD_ONLINE:
+                pass
+            elif not server_enabled():
                 # Standalone SHERIF installations have no server login endpoint.
                 user = local_login(u_name, u_pass)
                 if user is None:
@@ -1197,20 +1269,20 @@ if not st.session_state["logged_in"]:
                     st.stop()
                 st.session_state.pop("_branch_confirmed", None)
                 st.session_state.pop("_login_assigned_branch_id", None)
-                # Keep the authenticated identity in local SQLite for session restoration.
-                from branch_auth import enroll_local_identity, bootstrap_reference_data
-                from offline_store import sync_offline_users
-                try:
-                    enroll_local_identity(user)
-                except Exception as exc:
-                    st.error("تعذر حفظ حساب المستخدم محليًا: " + str(exc))
-                    st.stop()
-                if _workstation_info():
-                    from auto_sync import request_sync
-                    request_sync('admin_login' if user.get('_authenticated_online') and user.get('role') == 'Super_Admin' else 'login')
+                # Windows keeps its local enrollment and HTTPS queue. Online identity stays in PostgreSQL.
+                if not _SHERIF_CLOUD_ONLINE:
+                    from branch_auth import enroll_local_identity
+                    try:
+                        enroll_local_identity(user)
+                    except Exception as exc:
+                        st.error("تعذر حفظ حساب المستخدم محليًا: " + str(exc))
+                        st.stop()
+                    if _workstation_info():
+                        from auto_sync import request_sync
+                        request_sync('admin_login' if user.get('_authenticated_online') and user.get('role') == 'Super_Admin' else 'login')
                 st.session_state.update(_auth_release_seq=_current_auth_release(),logged_in=True, username=user["username"], role=user["role"],
                     user_id=user["id"], branch_id=user.get("branch_id"),
-                    connection_mode=("online" if user.get("_authenticated_online") else "offline"), _reference_sync_done_this_login=True,
+                    connection_mode=("cloud" if _SHERIF_CLOUD_ONLINE else ("online" if user.get("_authenticated_online") else "offline")), _reference_sync_done_this_login=True,
                     page=("🛒 نقطة البيع (POS)" if user["role"] == "Cashier" else
                           "🔎 استعلام الأصناف" if user["role"] == "استعلام فقط" else "🏠 الرئيسية واللوحة")
                 )
@@ -1405,11 +1477,12 @@ MENU_GROUPS = {
 
 # إعداد ترتيب القوائم (محلي ومشترك بين جلسات البرنامج)
 def _menu_order_connection():
-    conn = get_local_connection()
-    conn.execute("""CREATE TABLE IF NOT EXISTS sidebar_menu_order (
-        config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL
-    )""")
-    conn.commit()
+    conn = get_db_connection()
+    if not _SHERIF_CLOUD_ONLINE:
+        conn.execute("""CREATE TABLE IF NOT EXISTS sidebar_menu_order (
+            config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL
+        )""")
+        conn.commit()
     return conn
 
 def _read_menu_order():

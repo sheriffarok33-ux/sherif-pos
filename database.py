@@ -38,54 +38,25 @@ _POOL_LOCK = threading.Lock()
 
 
 def _get_pool():
-    import os
-    if os.name == "nt":
-        raise RuntimeError("Windows local POS: direct PostgreSQL pool is disabled; use SQLite")
-
+    """Dedicated SHERIF PostgreSQL pool; never reads legacy server settings."""
     global _POOL
-
+    if os.name == "nt":
+        raise RuntimeError("Windows local POS uses SQLite")
     if _POOL is not None:
         return _POOL
-
     with _POOL_LOCK:
-
         if _POOL is not None:
             return _POOL
-
-        pg = st.secrets["postgres"]
-
+        from sherif_cloud_connection import connection_url
+        dsn = connection_url(secrets=st.secrets)
         _POOL = pool.ThreadedConnectionPool(
             minconn=1,
             maxconn=10,
-
-            host=pg["host"],
-            port=int(
-                pg.get(
-                    "port",
-                    5432
-                )
-            ),
-
-            dbname=pg.get(
-                "dbname",
-                "postgres"
-            ),
-
-            user=pg["user"],
-            password=pg["password"],
-
-            sslmode=pg.get(
-                "sslmode",
-                "require"
-            ),
-
+            dsn=dsn,
+            sslmode="verify-full",
             connect_timeout=10,
-
-            application_name=(
-                "sherif_pos"
-            )
+            application_name="sherif_pos",
         )
-
     return _POOL
 
 
@@ -335,13 +306,16 @@ class PostgreSQLCursor:
                     match.group(1).lower()
                 )
 
-                supports_lastrowid = (
-                    table_name
-                    in {
-                        "invoices",
-                        "items"
-                    }
-                )
+                supports_lastrowid = table_name in {
+                    "branches", "users", "items", "inventory_batches", "suppliers",
+                    "customers", "purchases", "purchase_items", "document_registry",
+                    "transfer_logs", "expenses", "revenues", "invoices",
+                    "stock_adjustments", "negative_sales_logs", "production_logs",
+                    "financial_year_archives", "financial_year_archive_rows",
+                    "supplier_payments", "employees", "employee_financial_transactions",
+                    "activity_logs", "shift_closures", "treasuries",
+                    "treasury_movements", "financial_vouchers",
+                }
 
         has_returning = (
             "RETURNING" in stripped.upper()
@@ -661,12 +635,13 @@ def get_remote_connection():
             db_pool
         )
 
-    except Exception as e:
-
+    except Exception as exc:
+        import logging
+        logging.getLogger("sherif.database").error(
+            "SHERIF PostgreSQL connection failed (%s)", type(exc).__name__)
         raise RuntimeError(
-            "تعذر الاتصال بقاعدة بيانات "
-            f"PostgreSQL: {e}"
-        )
+            "تعذر الاتصال بقاعدة PostgreSQL الخاصة بـ SHERIF؛ تحقق من إعداد الاتصال الآمن."
+        ) from None
 
 
 
@@ -1795,71 +1770,9 @@ def initialize_database():
                 )
             )
 
-        # ====================================================
-        # الفروع الافتراضية
-        # ====================================================
+        # Branches are created only through explicit company setup or authorized administration.
 
-        cursor.execute(
-            """
-            SELECT COUNT(*)
-            FROM branches
-            """
-        )
-
-        branch_count = (
-            cursor.fetchone()[0]
-        )
-
-        if branch_count == 0:
-
-            default_branches = [
-                (
-                    "المخزن الرئيسي",
-                    "مخزن"
-                ),
-                (
-                    "فرع الجزيرة",
-                    "فرع"
-                ),
-                (
-                    "فرع 2",
-                    "فرع"
-                )
-            ]
-
-            for (
-                branch_name,
-                branch_type
-            ) in default_branches:
-
-                cursor.execute(
-                    """
-                    INSERT INTO branches
-                    (
-                        branch_name,
-                        branch_type
-                    )
-                    VALUES (?, ?)
-                    ON CONFLICT (branch_name)
-                    DO NOTHING
-                    """,
-                    (
-                        branch_name,
-                        branch_type
-                    )
-                )
-
-        # ====================================================
-        # Super Admin: ترقية آمنة لأول نسخة قديمة
-        # إذا لم يوجد Super Admin، تتم ترقية أقدم Admin نشط بدلاً من إنشاء باب خلفي جديد.
-        # ====================================================
-        cursor.execute("SELECT COUNT(*) FROM users WHERE role='Super_Admin' AND is_active=1")
-        super_count = cursor.fetchone()[0]
-        if super_count == 0:
-            cursor.execute("SELECT id FROM users WHERE role='Admin' AND is_active=1 ORDER BY id LIMIT 1")
-            first_admin = cursor.fetchone()
-            if first_admin:
-                cursor.execute("UPDATE users SET role='Super_Admin' WHERE id=?", (first_admin[0],))
+        # Administrator accounts are provisioned only through the explicit first-setup flow.
 
         # Create the administrator through first-time setup; never embed default credentials.
 
@@ -1902,9 +1815,10 @@ if __name__ == "__main__":
 # Local-first application connection
 # ============================================================
 def get_db_connection():
-    """Connection used by application screens: always local SQLite.
-    Central PostgreSQL is reached only through get_remote_connection().
-    """
+    """Application data connection: SQLite on Windows, dedicated PostgreSQL Online."""
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        return get_remote_connection()
     from offline_store import get_local_connection
     return get_local_connection(queue_writes=True, actor_id=st.session_state.get("user_id"))
 

@@ -3,10 +3,12 @@ _PAGE_ERROR_UI_REVISION = 60
 from views.page_guard import show_operation_error
 import json
 import streamlit as st
-from offline_store import get_local_connection
-
-
 def _open_readonly():
+    from sherif_cloud_connection import cloud_storage_enabled
+    if cloud_storage_enabled():
+        from database import get_db_connection
+        return get_db_connection(), 'قاعدة البيانات المركزية'
+    from offline_store import get_local_connection
     return get_local_connection(), 'قاعدة البيانات المحلية SQLite'
 
 
