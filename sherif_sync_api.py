@@ -336,6 +336,7 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
                     raise HTTPException(409, "Invoice item is not in the branch snapshot")
                 batches = conn.execute("""SELECT id,remaining_quantity FROM inventory_batches
                     WHERE item_id=%s AND branch_id=%s AND COALESCE(remaining_quantity,0)>0
+                      AND (expiry_date IS NULL OR expiry_date>=CURRENT_DATE)
                     ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END,expiry_date,received_date,id FOR UPDATE""", (item_id, invoice["branch_id"])).fetchall()
                 remaining = requested
                 for batch_id, available_value in batches:
