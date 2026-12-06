@@ -33,7 +33,7 @@ def daily_backup(branch_id=None, keep_days: int = KEEP_DAYS):
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     branch = str(branch_id or "device")
     today = date.today().isoformat()
-    dated = BACKUP_DIR / f"abu_zaid_branch_{branch}_{today}.db"
+    dated = BACKUP_DIR / f"sherif_branch_{branch}_{today}.db"
     latest = BACKUP_DIR / "Latest_Backup.db"
 
     created = False
@@ -45,7 +45,7 @@ def daily_backup(branch_id=None, keep_days: int = KEEP_DAYS):
     _safe_copy_sqlite(LOCAL_DB, latest)
 
     dated_files = sorted(
-        BACKUP_DIR.glob("abu_zaid_branch_*_????-??-??.db"),
+        BACKUP_DIR.glob("sherif_branch_*_????-??-??.db"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -106,15 +106,15 @@ def create_data_backup(conn, year=None):
     if year is not None and not 2000 <= int(year) <= 2200:
         raise ValueError('السنة غير صحيحة.')
     stamp = str(int(year)) if year is not None else datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-    filename = 'abu_zaid_' + stamp + '.zip'
+    filename = 'sherif_' + stamp + '.zip'
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     destination = BACKUP_DIR / filename
     # Reserve the name atomically; failed backups remove this reservation.
     output = destination.open('xb')
     os.chmod(destination, 0o600)
     try:
-        with tempfile.TemporaryDirectory(prefix='abuzaid_backup_') as work:
-            report = Path(work) / ('abu_zaid_local_' + stamp + '.db')
+        with tempfile.TemporaryDirectory(prefix='sherif_backup_') as work:
+            report = Path(work) / ('sherif_local_' + stamp + '.db')
             if is_sqlite(conn):
                 # Separate source connection: backup on a write transaction would block.
                 raw = getattr(conn, '_conn', conn)
@@ -151,7 +151,7 @@ def create_data_backup(conn, year=None):
                 env = os.environ.copy()
                 env['PGPASSWORD'] = str(pg['password'])
                 env['PGSSLMODE'] = str(pg.get('sslmode', 'require'))
-                dump = Path(work) / ('abu_zaid_' + stamp + '.dump')
+                dump = Path(work) / ('sherif_' + stamp + '.dump')
                 snapshot_id = conn.execute('SELECT pg_export_snapshot()').fetchone()[0]
                 cmd = ['pg_dump','--snapshot',str(snapshot_id),'--format=custom','--no-owner','--no-acl','--host',str(pg['host']),
                        '--port',str(pg.get('port',5432)),'--username',str(pg['user']),

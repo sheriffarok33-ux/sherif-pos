@@ -1966,7 +1966,7 @@ def show_page():
               </style>
             </head>
             <body>
-              <h2>SHERIF</h2>
+              <h2>SHERIF POS</h2>
               <div class="heading">فاتورة تزويد فرع</div>
               <hr>
               <div class="meta">

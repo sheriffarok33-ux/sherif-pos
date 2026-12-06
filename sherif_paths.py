@@ -12,7 +12,7 @@ def data_dir(root=None):
     return requested
 
 def local_db(root=None):
-    """Use SHERIF naming for new installs while preserving an existing database binding."""
+    """Return the bound database; use SHERIF naming for new installs and retain old files safely."""
     base=data_dir(root)
     marker=base/'local_database.txt'
     if marker.is_file():

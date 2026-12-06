@@ -1,49 +1,63 @@
-# Local databases and application data
+# Customer data and local credentials
+/backups/
+/data/
+_SIGNING/
 *.db
-*.db-*
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
-*.sqlite-*
-/data/
-/backups/
-/LOCAL_SERVER/
-# Local connection and private credentials
 .env
 .env.*
+SERVER_URL.txt
+SHERIF_CONNECTION.json
+.streamlit/secrets.toml
+
+# Local build/test outputs
+__pycache__/
+*.py[cod]
+_TEMP_TESTS/
+build/
+dist/
+*.exe
+
+# Local runtime state, customer content, and archived development artifacts
+.updates/
+maintenance/
+Media/
+device_history/
+item_images/
+New folder/
+SHERIF_CANDIDATE/
+SHERIF_RECOVERED_20261121/
+_BUILD_DEPS/
+LOCAL_SERVER/
+
+# Additional private/runtime formats
+*.db-*
+*.sqlite-*
 *.pem
 *.key
 *.p12
 *.pfx
-SERVER_URL.txt
-SHERIF_CONNECTION.json
-update_public_keys.json
-update_launcher.json
-local_database.txt
-credentials.json
-# Build, cache, logs, tests and binaries
-_TEMP_TESTS/
-*.exe
 *.dll
 *.pyd
-*.pyc
-__pycache__/
-.pytest_cache/
-.venv/
-venv/
-build/
-dist/
 *.log
-.updates/
-*.spec
-!tools/SHERIF_onefile.spec
-*.tmp
-
-# Additional SQLite sidecars and database exports
-*.sqlite3-*
 *.sql
 *.dump
 *.bak
 *.backup
+*.tmp
+.pytest_cache/
+.venv/
+venv/
 
-# Private SHERIF license signing material
-_SIGNING/
+# Local update/connection details
+update_public_keys.json
+update_launcher.json
+local_database.txt
+credentials.json
+
+# Quarantined, never used by app/build/update/Git
+POE_NO_NEED/
+unins*.dat
