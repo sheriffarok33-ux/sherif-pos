@@ -74,7 +74,17 @@ def _lookup_actor(conn,uid):
         conn.rollback()
     try:
         row=conn.execute('SELECT id,username,role,branch_id FROM sherif_users WHERE id=%s AND active',(uid,)).fetchone()
-        if row:return {'id':str(row[0]),'username':row[1],'role':row[2],'branch_id':str(row[3])}
+        if row:
+            from sherif_cloud_identity import lookup_numeric_identity
+            mapped=lookup_numeric_identity(conn,os.environ['SHERIF_TENANT_ID'],row[0],row[3])
+            if not mapped:return {'id':str(row[0]),'username':row[1],'role':row[2],'branch_id':str(row[3]),'identity_mapping_missing':True}
+            user=conn.execute('SELECT id,branch_id,is_active FROM users WHERE id=%s',(mapped['id'],)).fetchone()
+            branch=conn.execute('SELECT id,is_active FROM branches WHERE id=%s',(mapped['branch_id'],)).fetchone()
+            if not user or not branch or not user[2] or not branch[1] or int(user[1] or 0)!=mapped['branch_id']:
+                return None
+            return {'id':str(mapped['id']),'username':row[1],'role':row[2],
+                    'branch_id':str(mapped['branch_id']),'identity_id':str(row[0]),
+                    'branch_identity_id':str(row[3])}
     except Exception:
         conn.rollback()
     return None
@@ -96,8 +106,12 @@ def _actor(request:Request):
         conn=_connection()
         try:current=_lookup_actor(conn,payload['uid'])
         finally:conn.close()
+        if current and current.get('identity_mapping_missing'):
+            raise HTTPException(409,'Explicit numeric identity mapping required')
         if not current:raise ValueError
-        return {'id':current['id'],'role':current['role'],'tenant_id':configured,'branch_id':current['branch_id']}
+        return {'id':current['id'],'role':current['role'],'tenant_id':configured,'branch_id':current['branch_id'],
+                'identity_id':current.get('identity_id',current['id']),
+                'branch_identity_id':current.get('branch_identity_id',current['branch_id'])}
     except HTTPException:raise
     except Exception:raise HTTPException(401,'Session expired') from None
 
@@ -117,6 +131,7 @@ async def login(request:Request):
             _LOGIN_ATTEMPTS={k:[t for t in v if now-t<300] for k,v in _LOGIN_ATTEMPTS.items() if any(now-t<300 for t in v)}
         attempts.append(now);_LOGIN_ATTEMPTS[key]=attempts
     conn=_connection()
+    client_identity=None
     try:
         _ensure_identity_schema(conn)
         try:
@@ -127,11 +142,19 @@ async def login(request:Request):
         if actor is None:
             from sherif_cloud_identity import authenticate
             actor=authenticate(conn,tenant,username,password)
+        if actor is not None:
+            from sherif_cloud_identity import client_numeric_identity
+            try:client_identity=client_numeric_identity(conn,tenant,actor)
+            except ValueError:raise HTTPException(409,'Explicit numeric identity mapping required') from None
+    except HTTPException:raise
     except Exception:actor=None
     finally:conn.close()
     if not actor:raise HTTPException(401,'Invalid credentials')
     with _LOGIN_LOCK:_LOGIN_ATTEMPTS.pop(key,None)
-    return {'access_token':_issue_token(actor),'token_type':'bearer','expires_in':900}
+    user={'id':client_identity['id'],'username':actor['username'],'role':actor['role'],
+          'branch_id':client_identity['branch_id'],'identity_id':client_identity['identity_id'],
+          'branch_identity_id':client_identity['branch_identity_id']}
+    return {'access_token':_issue_token(actor),'token_type':'bearer','expires_in':900,'user':user}
 
 
 @app.get('/setup/status')
@@ -171,10 +194,49 @@ async def first_run_setup(request:Request):
             branch_id,user_id=str(uuid.uuid4()),str(uuid.uuid4())
             conn.execute('INSERT INTO sherif_organizations(id,name,business_type) VALUES(%s,%s,%s)',(tenant,company,activity))
             conn.execute('INSERT INTO sherif_branches(id,organization_id,name) VALUES(%s,%s,%s)',(branch_id,tenant,branch))
-            conn.execute('INSERT INTO sherif_users(id,organization_id,branch_id,username,password_hash,role) VALUES(%s,%s,%s,%s,%s,%s)',(user_id,tenant,branch_id,username,password_hash(pin),'Super_Admin'))
-        return {'configured':True,'organization_id':tenant,'branch_id':branch_id,'user_id':user_id}
+            hashed=password_hash(pin)
+            conn.execute('INSERT INTO sherif_users(id,organization_id,branch_id,username,password_hash,role) VALUES(%s,%s,%s,%s,%s,%s)',(user_id,tenant,branch_id,username,hashed,'Super_Admin'))
+            from sherif_cloud_identity import provision_numeric_identity,ExistingNumericBusinessData
+            try:numeric=provision_numeric_identity(conn,tenant,branch_id,user_id,username,branch,hashed)
+            except ExistingNumericBusinessData:raise HTTPException(409,'Existing business IDs require an explicit verified mapping') from None
+        return {'configured':True,'organization_id':tenant,'branch_id':branch_id,'user_id':user_id,
+                'numeric_branch_id':numeric['branch_id'],'numeric_user_id':numeric['user_id']}
     except HTTPException:raise
     except Exception:raise HTTPException(503,'First-run setup unavailable') from None
+    finally:conn.close()
+
+
+@app.post('/setup/link-identity')
+async def link_existing_identity(request:Request):
+    """Explicitly bridge an existing Cloud identity to its verified numeric rows."""
+    configured=os.environ.get('SHERIF_INITIAL_SETUP_TOKEN','').encode('utf-8')
+    supplied=request.headers.get('x-sherif-setup-token','').encode('utf-8')
+    if len(configured)<32 or not hmac.compare_digest(configured,supplied):
+        raise HTTPException(403,'Setup authorization required')
+    try:
+        body=await request.json()
+        branch_uuid=str(uuid.UUID(str(body.get('branch_identity_id') or '')))
+        user_uuid=str(uuid.UUID(str(body.get('user_identity_id') or '')))
+        branch_id=body.get('numeric_branch_id');user_id=body.get('numeric_user_id')
+        if type(branch_id) is not int or type(user_id) is not int:
+            raise ValueError
+    except Exception:
+        raise HTTPException(400,'Invalid identity mapping') from None
+    tenant=_tenant_id();conn=_connection()
+    try:
+        _ensure_identity_schema(conn)
+        with conn:
+            conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('sherif-identity-bridge:'+tenant,))
+            exists=conn.execute('SELECT 1 FROM sherif_organizations WHERE id=%s',(tenant,)).fetchone()
+            if not exists:raise HTTPException(409,'SHERIF is not configured')
+            from sherif_cloud_identity import link_existing_numeric_identity
+            try:
+                result=link_existing_numeric_identity(conn,tenant,branch_uuid,user_uuid,branch_id,user_id)
+            except ValueError:
+                raise HTTPException(409,'Identity records do not match or are already linked') from None
+        return {'linked':True,'numeric_branch_id':result['branch_id'],'numeric_user_id':result['user_id']}
+    except HTTPException:raise
+    except Exception:raise HTTPException(503,'Identity mapping unavailable') from None
     finally:conn.close()
 
 install_admin_routes(app,_connection,_actor)
