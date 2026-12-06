@@ -8,6 +8,7 @@ import base64,hashlib,hmac,json,os,time,uuid,threading,re
 from urllib.parse import urlsplit,parse_qsl
 from fastapi import FastAPI,HTTPException,Request
 from sherif_admin_api import install_admin_routes
+from sherif_sync_api import install_sync_routes
 
 app=FastAPI(title='SHERIF tenant metadata API',docs_url=None,redoc_url=None)
 _LOGIN_LOCK=threading.Lock();_LOGIN_ATTEMPTS={}
@@ -177,4 +178,4 @@ async def first_run_setup(request:Request):
     finally:conn.close()
 
 install_admin_routes(app,_connection,_actor)
-
+install_sync_routes(app,_connection,_actor,_tenant_id)

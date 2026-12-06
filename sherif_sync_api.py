@@ -1,0 +1,385 @@
+"""Tenant-scoped reference snapshot and idempotent invoice sync API.
+
+The contract intentionally targets SHERIF's existing numeric branch/user/item
+tables used by Windows SQLite sync. A UUID-only Cloud identity is rejected
+until an explicit numeric identity mapping exists; IDs are never guessed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from decimal import Decimal, InvalidOperation
+
+
+class SyncPayloadError(ValueError):
+    pass
+
+
+def _positive_int(value, field):
+    if type(value) is not int or value <= 0:
+        raise SyncPayloadError(f"Invalid {field}")
+    return value
+
+
+def parse_invoice_payload(body):
+    """Validate and normalize the existing offline_store /sync/invoice body."""
+    if not isinstance(body, dict):
+        raise SyncPayloadError("Invalid invoice")
+    try:
+        operation_id = str(uuid.UUID(str(body.get("offline_uuid"))))
+        generation = str(uuid.UUID(str(body.get("sync_generation"))))
+    except (ValueError, TypeError, AttributeError):
+        raise SyncPayloadError("Invalid invoice identity") from None
+    branch_id = _positive_int(body.get("branch_id"), "branch")
+    user_id = _positive_int(body.get("user_id"), "user")
+    try:
+        total = Decimal(str(body.get("total_amount")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise SyncPayloadError("Invalid invoice total") from None
+    if not total.is_finite() or total < 0 or total > Decimal("1000000000000"):
+        raise SyncPayloadError("Invalid invoice total")
+    try:
+        notes = body.get("notes")
+        notes = json.loads(notes) if isinstance(notes, str) else notes
+    except (ValueError, TypeError):
+        raise SyncPayloadError("Invalid invoice details") from None
+    if not isinstance(notes, dict) or notes.get("_non_financial"):
+        raise SyncPayloadError("Invalid financial invoice details")
+    lines = notes.get("items")
+    if not isinstance(lines, list) or not lines or len(lines) > 500:
+        raise SyncPayloadError("Invalid invoice lines")
+    quantities = {}
+    for line in lines:
+        if not isinstance(line, dict):
+            raise SyncPayloadError("Invalid invoice line")
+        item_id = line.get("id")
+        if item_id == 99999:
+            continue
+        item_id = _positive_int(item_id, "item")
+        try:
+            qty = Decimal(str(line.get("qty")))
+        except (InvalidOperation, TypeError, ValueError):
+            raise SyncPayloadError("Invalid item quantity") from None
+        if not qty.is_finite() or qty <= 0 or qty > Decimal("1000000000"):
+            raise SyncPayloadError("Invalid item quantity")
+        quantities[item_id] = quantities.get(item_id, Decimal(0)) + qty
+    if "final_total" in notes:
+        try:
+            final_total = Decimal(str(notes["final_total"]))
+        except (InvalidOperation, TypeError, ValueError):
+            raise SyncPayloadError("Invalid invoice details total") from None
+        if not final_total.is_finite() or abs(final_total - total) > Decimal("0.01"):
+            raise SyncPayloadError("Invoice totals do not match")
+    customer_id = notes.get("customer_id")
+    if customer_id is not None:
+        customer_id = _positive_int(customer_id, "customer")
+    invoice_number = str(body.get("invoice_number") or "").strip()
+    if not invoice_number or len(invoice_number) > 120:
+        raise SyncPayloadError("Invalid invoice number")
+    payment_method = str(body.get("payment_method") or "").strip()
+    if not payment_method or len(payment_method) > 80:
+        raise SyncPayloadError("Invalid payment method")
+    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    if len(canonical.encode("utf-8")) > 1_000_000:
+        raise SyncPayloadError("Invoice payload too large")
+    return {
+        "offline_uuid": operation_id,
+        "sync_generation": generation,
+        "branch_id": branch_id,
+        "user_id": user_id,
+        "total": total,
+        "notes": notes,
+        "quantities": quantities,
+        "customer_id": customer_id,
+        "invoice_number": invoice_number,
+        "payment_method": payment_method,
+        "customer_name": str(body.get("customer_name") or "زبون نقدي")[:120],
+        "customer_phone": str(body.get("customer_phone") or "")[:40],
+        "shift_status": str(body.get("shift_status") or "open")[:80],
+        "shift_uuid": str(body.get("shift_uuid") or "")[:80],
+        "source_device_id": str(body.get("source_device_id") or "")[:80],
+        "created_at": str(body.get("created_at") or "")[:80] or None,
+        "sold_at": str(body.get("sold_at") or "")[:80] or None,
+        "payload_hash": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+    }
+
+
+def parse_offline_auth_hash(stored):
+    """Return only the supported PBKDF2 verifier components from stored hashes."""
+    try:
+        scheme, rounds, salt, verifier = str(stored or "").split("$")
+        rounds = int(rounds)
+        salt_bytes, verifier_bytes = bytes.fromhex(salt), bytes.fromhex(verifier)
+        if scheme != "pbkdf2_sha256" or not 100_000 <= rounds <= 2_000_000 or len(salt_bytes) != 16 or len(verifier_bytes) != 32:
+            return None
+        return {"scheme": scheme, "iterations": rounds, "salt": salt, "verifier": verifier}
+    except (ValueError, TypeError):
+        return None
+
+
+def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver):
+    """Mount the existing client's snapshot, invoice upload and recovery routes."""
+    import threading
+    from fastapi import Depends, HTTPException
+
+    schema_lock = threading.Lock()
+    schema_ready = False
+
+    def db_dep():
+        conn = connection_factory()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def actor_dep(request):
+        actor = actor_resolver(request)
+        try:
+            branch = int(actor.get("branch_id"))
+            actor["id"] = int(actor.get("id"))
+        except (TypeError, ValueError, AttributeError):
+            raise HTTPException(403, "Numeric SHERIF branch identity required") from None
+        if branch <= 0 or actor["id"] <= 0:
+            raise HTTPException(403, "Branch identity unavailable")
+        if actor.get("role") not in {"Super_Admin", "Admin", "Manager", "Supervisor", "Cashier"}:
+            raise HTTPException(403, "Role is not authorized for branch sync")
+        actor["branch_id"] = branch
+        return actor
+
+    def tenant_id():
+        try:
+            return str(uuid.UUID(str(tenant_resolver())))
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(503, "Tenant configuration unavailable") from None
+
+    def ensure_schema(conn):
+        nonlocal schema_ready
+        if schema_ready:
+            return
+        with schema_lock:
+            if schema_ready:
+                return
+            try:
+                if not conn.execute("SELECT to_regclass('invoices')").fetchone()[0]:
+                    raise HTTPException(503, "SHERIF business schema is not initialized")
+                conn.execute("""CREATE TABLE IF NOT EXISTS sherif_sync_branch_state(
+                    tenant_id UUID NOT NULL, branch_id INTEGER NOT NULL, generation UUID NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(tenant_id,branch_id))""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS sherif_sync_invoice_receipts(
+                    tenant_id UUID NOT NULL, offline_uuid UUID NOT NULL, payload_hash CHAR(64) NOT NULL,
+                    branch_id INTEGER NOT NULL, sync_generation UUID NOT NULL, remote_invoice_id BIGINT NOT NULL,
+                    invoice_number TEXT NOT NULL, total_amount NUMERIC NOT NULL,
+                    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY(tenant_id,offline_uuid), UNIQUE(tenant_id,remote_invoice_id))""")
+                for column, sql_type in (
+                    ("offline_uuid", "UUID"), ("invoice_number", "TEXT"), ("shift_uuid", "TEXT"),
+                    ("source_device_id", "TEXT"), ("sold_at", "TIMESTAMP"), ("sync_generation", "UUID"),
+                ):
+                    conn.execute(f"ALTER TABLE invoices ADD COLUMN IF NOT EXISTS {column} {sql_type}")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_sherif_invoice_offline_uuid ON invoices(offline_uuid) WHERE offline_uuid IS NOT NULL")
+                conn.commit()
+                schema_ready = True
+            except HTTPException:
+                conn.rollback()
+                raise
+            except Exception:
+                conn.rollback()
+                raise HTTPException(503, "SHERIF synchronization schema unavailable") from None
+
+    def _dict_rows(cursor, rows):
+        names = [getattr(column, "name", column[0]) for column in cursor.description]
+        return [dict(zip(names, row)) for row in rows]
+
+    def _snapshot_rows(conn, sql, params):
+        cursor = conn.execute(sql, params)
+        return _dict_rows(cursor, cursor.fetchall())
+
+    def require_branch(conn, branch_id):
+        branch = conn.execute("SELECT id,branch_name,branch_type,location,is_active FROM branches WHERE id=%s", (branch_id,)).fetchone()
+        if not branch:
+            raise HTTPException(404, "Branch not found")
+        if not bool(branch[4]):
+            raise HTTPException(409, "Branch is inactive")
+
+    @app.get("/sync/offline-users")
+    def offline_users(branch_id: int, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        try:
+            require_branch(conn, branch_id)
+            rows = conn.execute("""SELECT id,username,password,role,branch_id,is_active,phone,allowed_branches,custom_permissions
+                FROM users WHERE branch_id=%s AND role='Cashier' ORDER BY id""", (branch_id,)).fetchall()
+            users = []
+            for row in rows:
+                is_active = bool(row[5])
+                auth = parse_offline_auth_hash(row[2]) if is_active else None
+                if is_active and auth is None:
+                    raise HTTPException(409, "Cashier password must use the supported password hash before offline enrollment")
+                user = {"id": int(row[0]), "username": row[1], "role": row[3], "branch_id": int(row[4]),
+                        "is_active": is_active, "phone": row[6] or "", "allowed_branches": row[7] or "",
+                        "custom_permissions": row[8] or ""}
+                users.append(dict(user, offline_auth=auth))
+            conn.commit()
+            return {"protocol": 2, "branch_id": branch_id, "users": users}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Offline user list unavailable") from None
+
+    @app.get("/sync/branch-snapshot")
+    def branch_snapshot(actor=Depends(actor_dep), conn=Depends(db_dep)):
+        ensure_schema(conn)
+        branch = actor["branch_id"]
+        require_branch(conn, branch)
+        tenant = tenant_id()
+        conn.execute("INSERT INTO sherif_sync_branch_state(tenant_id,branch_id,generation) VALUES(%s,%s,%s) ON CONFLICT(tenant_id,branch_id) DO NOTHING", (tenant, branch, str(uuid.uuid4())))
+        generation = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s", (tenant, branch)).fetchone()[0]
+        try:
+            branches = _snapshot_rows(conn, "SELECT id,branch_name,branch_type,location,is_active FROM branches WHERE id=%s", (branch,))
+            items = _snapshot_rows(conn, "SELECT * FROM items WHERE branch_id=%s ORDER BY id", (branch,))
+            batches = _snapshot_rows(conn, "SELECT * FROM inventory_batches WHERE branch_id=%s ORDER BY id", (branch,))
+            transfers = _snapshot_rows(conn, "SELECT * FROM transfer_logs WHERE to_branch_id=%s ORDER BY id", (branch,))
+            conn.commit()
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Branch reference data unavailable") from None
+        return {"protocol": 2, "sync_generation": str(generation), "branches": branches,
+                "items": items, "batches": batches, "transfers": transfers}
+
+    @app.post("/sync/invoice-reconcile")
+    def reconcile(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        ensure_schema(conn)
+        try:
+            branch = _positive_int(body.get("branch_id"), "branch")
+            rows = body.get("invoices")
+            if not isinstance(rows, list) or len(rows) > 500:
+                raise SyncPayloadError("Invalid reconciliation batch")
+            identities = [str(uuid.UUID(str(row.get("offline_uuid")))) for row in rows if isinstance(row, dict)]
+            if len(identities) != len(rows):
+                raise SyncPayloadError("Invalid invoice identity")
+        except (SyncPayloadError, ValueError, TypeError):
+            raise HTTPException(400, "Invalid reconciliation request") from None
+        if branch != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        tenant = tenant_id()
+        generation_row = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s", (tenant, branch)).fetchone()
+        if not generation_row:
+            raise HTTPException(409, "Branch snapshot required")
+        found = []
+        for identity in identities:
+            row = conn.execute("""SELECT i.id,i.offline_uuid,i.invoice_number,i.total_amount
+                FROM invoices i JOIN sherif_sync_invoice_receipts r ON r.remote_invoice_id=i.id
+                WHERE r.tenant_id=%s AND r.offline_uuid=%s AND i.branch_id=%s""", (tenant, identity, branch)).fetchone()
+            if row:
+                found.append({"state": "found", "match_source": "offline_uuid", "offline_uuid": str(row[1]),
+                              "remote_invoice_id": int(row[0]), "invoice_number": row[2] or "",
+                              "total_amount": row[3]})
+            else:
+                found.append({"state": "missing", "offline_uuid": identity})
+        conn.commit()
+        return {"branch_id": branch, "invoices": found}
+
+    @app.post("/sync/invoice")
+    def receive_invoice(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        try:
+            invoice = parse_invoice_payload(body)
+        except SyncPayloadError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if invoice["branch_id"] != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        tenant = tenant_id()
+        ensure_schema(conn)
+        try:
+            conn.execute("BEGIN")
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tenant + ":" + invoice["offline_uuid"],))
+            state = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s FOR SHARE", (tenant, invoice["branch_id"])).fetchone()
+            if not state or str(state[0]) != invoice["sync_generation"]:
+                conn.rollback()
+                raise HTTPException(409, "Branch generation mismatch")
+            prior = conn.execute("SELECT payload_hash,remote_invoice_id,invoice_number,total_amount,branch_id,sync_generation FROM sherif_sync_invoice_receipts WHERE tenant_id=%s AND offline_uuid=%s", (tenant, invoice["offline_uuid"])).fetchone()
+            if prior:
+                if (prior[0].strip() != invoice["payload_hash"] or int(prior[4]) != invoice["branch_id"]
+                        or str(prior[5]) != invoice["sync_generation"]):
+                    conn.rollback()
+                    raise HTTPException(409, "Invoice identity payload conflict")
+                conn.commit()
+                return {"remote_invoice_id": int(prior[1]), "invoice_number": prior[2],
+                        "offline_uuid": invoice["offline_uuid"], "duplicate": True}
+            require_branch(conn, invoice["branch_id"])
+            original_user = conn.execute("SELECT id FROM users WHERE id=%s AND branch_id=%s", (invoice["user_id"], invoice["branch_id"])).fetchone()
+            if not original_user:
+                conn.rollback()
+                raise HTTPException(409, "Invoice user is not assigned to the branch")
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tenant + ":invoice-number:" + str(invoice["branch_id"]) + ":" + invoice["invoice_number"],))
+            number_conflict = conn.execute("SELECT id FROM invoices WHERE branch_id=%s AND invoice_number=%s", (invoice["branch_id"], invoice["invoice_number"])).fetchone()
+            if number_conflict:
+                conn.rollback()
+                raise HTTPException(409, "Invoice number already exists")
+            invoice_id = conn.execute("""INSERT INTO invoices
+                (branch_id,user_id,customer_name,customer_phone,total_amount,payment_method,notes,shift_status,
+                 offline_uuid,invoice_number,shift_uuid,source_device_id,sold_at,sync_generation,created_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamp,CURRENT_TIMESTAMP))
+                RETURNING id""", (invoice["branch_id"], invoice["user_id"], invoice["customer_name"], invoice["customer_phone"],
+                float(invoice["total"]), invoice["payment_method"], json.dumps(invoice["notes"], ensure_ascii=False, separators=(",", ":")),
+                invoice["shift_status"], invoice["offline_uuid"], invoice["invoice_number"], invoice["shift_uuid"],
+                invoice["source_device_id"], invoice["sold_at"] or None, invoice["sync_generation"], invoice["created_at"] or None)).fetchone()[0]
+            for item_id, requested in sorted(invoice["quantities"].items()):
+                item = conn.execute("SELECT id FROM items WHERE id=%s AND branch_id=%s FOR UPDATE", (item_id, invoice["branch_id"])).fetchone()
+                if not item:
+                    conn.rollback()
+                    raise HTTPException(409, "Invoice item is not in the branch snapshot")
+                batches = conn.execute("""SELECT id,remaining_quantity FROM inventory_batches
+                    WHERE item_id=%s AND branch_id=%s AND COALESCE(remaining_quantity,0)>0
+                    ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END,expiry_date,received_date,id FOR UPDATE""", (item_id, invoice["branch_id"])).fetchall()
+                remaining = requested
+                for batch_id, available_value in batches:
+                    if remaining <= 0:
+                        break
+                    available = max(Decimal(0), Decimal(str(available_value or 0)))
+                    take = min(available, remaining)
+                    if take:
+                        conn.execute("UPDATE inventory_batches SET remaining_quantity=remaining_quantity-%s WHERE id=%s", (float(take), batch_id))
+                        remaining -= take
+                conn.execute("UPDATE items SET quantity=COALESCE(quantity,0)-%s WHERE id=%s AND branch_id=%s", (float(requested), item_id, invoice["branch_id"]))
+            is_credit = invoice["payment_method"] == "آجل (على الحساب)"
+            if is_credit and (invoice["customer_id"] or invoice["customer_phone"]):
+                if invoice["customer_id"]:
+                    customer = conn.execute("SELECT id FROM customers WHERE id=%s FOR UPDATE", (invoice["customer_id"],)).fetchone()
+                    if customer and invoice["customer_phone"]:
+                        phone_match = conn.execute("SELECT id FROM customers WHERE phone=%s", (invoice["customer_phone"],)).fetchone()
+                        if phone_match and int(phone_match[0]) != int(customer[0]):
+                            conn.rollback()
+                            raise HTTPException(409, "Credit customer identity does not match")
+                else:
+                    customer = conn.execute("SELECT id FROM customers WHERE phone=%s FOR UPDATE", (invoice["customer_phone"],)).fetchone()
+                if customer:
+                    conn.execute("UPDATE customers SET customer_name=%s,balance=COALESCE(balance,0)+%s,total_purchases=COALESCE(total_purchases,0)+%s WHERE id=%s", (invoice["customer_name"], float(invoice["total"]), float(invoice["total"]), customer[0]))
+                else:
+                    conn.rollback()
+                    raise HTTPException(409, "Credit customer is not present in the branch database")
+            elif is_credit:
+                conn.rollback()
+                raise HTTPException(409, "Credit invoice has no customer identity")
+            elif invoice["customer_phone"]:
+                conn.execute("INSERT INTO customers(customer_name,phone,total_purchases,balance) VALUES(%s,%s,0,0) ON CONFLICT(phone) DO UPDATE SET customer_name=EXCLUDED.customer_name", (invoice["customer_name"], invoice["customer_phone"]))
+            conn.execute("""INSERT INTO sherif_sync_invoice_receipts
+                (tenant_id,offline_uuid,payload_hash,branch_id,sync_generation,remote_invoice_id,invoice_number,total_amount)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""", (tenant, invoice["offline_uuid"], invoice["payload_hash"], invoice["branch_id"],
+                invoice["sync_generation"], invoice_id, invoice["invoice_number"], invoice["total"]))
+            conn.commit()
+            return {"remote_invoice_id": int(invoice_id), "invoice_number": invoice["invoice_number"],
+                    "offline_uuid": invoice["offline_uuid"], "duplicate": False}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Invoice sync unavailable; local invoice remains queued") from None
+
+    return app

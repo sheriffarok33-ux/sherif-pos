@@ -1,0 +1,235 @@
+import json
+import copy
+import sys
+import types
+import unittest
+import uuid
+
+from sherif_sync_api import SyncPayloadError, parse_invoice_payload, parse_offline_auth_hash
+
+
+class _Cursor:
+    def __init__(self, rows=()):
+        self.rows = list(rows)
+
+    def fetchone(self):
+        return self.rows.pop(0) if self.rows else None
+
+    def fetchall(self):
+        rows, self.rows = self.rows, []
+        return rows
+
+
+class _MemoryConnection:
+    """Small in-memory PostgreSQL-contract fake; creates no database files."""
+    def __init__(self, generation):
+        self.generation = generation
+        self.state = {
+            "branch": (7, "Test", "فرع", "", True),
+            "user": (12,),
+            "item_qty": {31: 10.0},
+            "batches": [(101, 4.0), (102, 3.0)],
+            "invoices": {},
+            "receipts": {},
+            "next_id": 1,
+        }
+        self.before = None
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if "to_regclass('invoices')" in q:
+            return _Cursor([("invoices",)])
+        if q.startswith(("create ", "alter ", "select pg_advisory", "create unique")):
+            return _Cursor()
+        if q == "begin":
+            self.before = copy.deepcopy(self.state)
+            return _Cursor()
+        if q.startswith("select generation from sherif_sync_branch_state"):
+            return _Cursor([(self.generation,)] if params[1] == 7 else [])
+        if q.startswith("select payload_hash,remote_invoice_id,invoice_number,total_amount,branch_id,sync_generation from sherif_sync_invoice_receipts"):
+            row = self.state["receipts"].get(str(params[1]))
+            return _Cursor([row] if row else [])
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _Cursor([self.state["branch"]] if params[0] == 7 else [])
+        if q.startswith("select id from users where id="):
+            return _Cursor([self.state["user"]] if tuple(params) == (12, 7) else [])
+        if q.startswith("select id from invoices where branch_id="):
+            row = next((r for r in self.state["invoices"].values() if (r["branch_id"], r["invoice_number"]) == tuple(params)), None)
+            return _Cursor([(row["id"],)] if row else [])
+        if q.startswith("insert into invoices"):
+            invoice_id = self.state["next_id"]
+            self.state["next_id"] += 1
+            self.state["invoices"][invoice_id] = {
+                "id": invoice_id, "branch_id": params[0], "total_amount": params[4],
+                "offline_uuid": str(params[8]), "invoice_number": params[9],
+            }
+            return _Cursor([(invoice_id,)])
+        if q.startswith("select id from items where id="):
+            return _Cursor([(params[0],)] if params[0] in self.state["item_qty"] and params[1] == 7 else [])
+        if q.startswith("select id,remaining_quantity from inventory_batches"):
+            return _Cursor(list(self.state["batches"]))
+        if q.startswith("update inventory_batches set remaining_quantity="):
+            amount, batch_id = params
+            self.state["batches"] = [(i, qty - amount if i == batch_id else qty) for i, qty in self.state["batches"]]
+            return _Cursor()
+        if q.startswith("update items set quantity="):
+            amount, item_id, branch_id = params
+            self.state["item_qty"][item_id] -= amount
+            return _Cursor()
+        if q.startswith("select id from customers where phone=") or q.startswith("select id from customers where id="):
+            return _Cursor()
+        if q.startswith("insert into sherif_sync_invoice_receipts"):
+            tenant, identity, digest, branch, generation, invoice_id, number, total = params
+            self.state["receipts"][str(identity)] = (digest, invoice_id, number, total, branch, generation)
+            return _Cursor()
+        if q == "commit":
+            self.before = None
+            return _Cursor()
+        if q == "rollback":
+            if self.before is not None:
+                self.state = self.before
+                self.before = None
+            return _Cursor()
+        raise AssertionError("Unexpected SQL in in-memory sync test: " + q)
+
+    def commit(self):
+        return self.execute("COMMIT")
+
+    def rollback(self):
+        return self.execute("ROLLBACK")
+
+    def close(self):
+        pass
+
+
+class _FakeApp:
+    def __init__(self):
+        self.routes = {}
+
+    def _route(self, path):
+        def register(function):
+            self.routes[path] = function
+            return function
+        return register
+
+    get = _route
+    post = _route
+
+
+class _HTTPException(Exception):
+    def __init__(self, status_code, detail):
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(detail)
+
+
+class InvoiceContractTests(unittest.TestCase):
+    def setUp(self):
+        self.body = {
+            "sync_generation": str(uuid.uuid4()),
+            "offline_uuid": str(uuid.uuid4()),
+            "branch_id": 7,
+            "user_id": 12,
+            "customer_name": "زبون نقدي",
+            "customer_phone": "",
+            "total_amount": 25.0,
+            "payment_method": "كاش",
+            "notes": json.dumps({"items": [{"id": 31, "qty": 2}], "final_total": 25.0}),
+            "invoice_number": "B07-D01-000001-device",
+            "shift_status": "1",
+        }
+
+    def test_existing_offline_store_payload_normalizes_stable_identity_and_lines(self):
+        parsed = parse_invoice_payload(self.body)
+        self.assertEqual(parsed["branch_id"], 7)
+        self.assertEqual(parsed["quantities"][31], 2)
+        self.assertEqual(parsed["offline_uuid"], self.body["offline_uuid"])
+
+    def test_payload_hash_is_stable_when_object_key_order_changes(self):
+        parsed = parse_invoice_payload(self.body)
+        reordered = dict(reversed(list(self.body.items())))
+        self.assertEqual(parsed["payload_hash"], parse_invoice_payload(reordered)["payload_hash"])
+
+    def test_rejects_invalid_identity_quantity_and_mismatched_total(self):
+        for change in (
+            {"branch_id": "7"},
+            {"notes": json.dumps({"items": [{"id": 31, "qty": 0}]})},
+            {"notes": json.dumps({"items": [{"id": 31, "qty": 2}], "final_total": 24})},
+        ):
+            with self.subTest(change=change):
+                body = dict(self.body, **change)
+                with self.assertRaises(SyncPayloadError):
+                    parse_invoice_payload(body)
+
+    def test_rejects_virtual_pos_invoice(self):
+        body = dict(self.body, notes=json.dumps({"_non_financial": True, "items": [{"id": 31, "qty": 2}]}))
+        with self.assertRaises(SyncPayloadError):
+            parse_invoice_payload(body)
+
+    def test_accepts_valid_non_stock_only_invoice_without_stock_mutation(self):
+        body = dict(self.body, notes=json.dumps({"items": [{"id": 99999, "qty": 1}], "final_total": 25.0}))
+        self.assertEqual(parse_invoice_payload(body)["quantities"], {})
+
+    def test_offline_enrollment_exports_only_supported_verifier_components(self):
+        stored = "pbkdf2_sha256$310000$" + "11" * 16 + "$" + "22" * 32
+        self.assertEqual(parse_offline_auth_hash(stored), {
+            "scheme": "pbkdf2_sha256", "iterations": 310000,
+            "salt": "11" * 16, "verifier": "22" * 32,
+        })
+        self.assertIsNone(parse_offline_auth_hash("plaintext-password"))
+
+    def _invoice_route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/invoice"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_invoice_retry_returns_same_receipt_without_second_stock_deduction(self):
+        generation = str(uuid.uuid4())
+        self.body["sync_generation"] = generation
+        self.body["notes"] = json.dumps({"items": [{"id": 31, "qty": 6}], "final_total": 25.0})
+        connection = _MemoryConnection(generation)
+        route = self._invoice_route(connection)
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        first = route(self.body, actor, connection)
+        after_first = copy.deepcopy(connection.state)
+        second = route(self.body, actor, connection)
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(first["remote_invoice_id"], second["remote_invoice_id"])
+        self.assertEqual(connection.state["item_qty"], after_first["item_qty"])
+        self.assertEqual(connection.state["batches"], after_first["batches"])
+        self.assertEqual(len(connection.state["invoices"]), 1)
+
+    def test_credit_customer_conflict_rolls_back_invoice_and_inventory_together(self):
+        generation = str(uuid.uuid4())
+        self.body["sync_generation"] = generation
+        self.body["payment_method"] = "آجل (على الحساب)"
+        self.body["notes"] = json.dumps({"items": [{"id": 31, "qty": 2}], "final_total": 25.0, "customer_id": 99})
+        connection = _MemoryConnection(generation)
+        route = self._invoice_route(connection)
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        with self.assertRaises(_HTTPException) as caught:
+            route(self.body, actor, connection)
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(connection.state["item_qty"][31], 10.0)
+        self.assertEqual(connection.state["batches"], [(101, 4.0), (102, 3.0)])
+        self.assertFalse(connection.state["invoices"])
+        self.assertFalse(connection.state["receipts"])
+
+
+if __name__ == "__main__":
+    unittest.main()
