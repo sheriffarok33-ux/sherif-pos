@@ -10,8 +10,8 @@ def is_quarantined(path):
         return True
     except ValueError:
         return False
-app_files = [(str(p), '.') for p in root.glob('*.py') if not is_quarantined(p)]
-app_files += [(str(p), 'views') for p in (root / 'views').glob('*.py') if not is_quarantined(p)]
+app_files = [(str(p), '.') for p in root.glob('*.py') if p.stem.isidentifier() and not is_quarantined(p)]
+app_files += [(str(p), 'views') for p in (root / 'views').glob('*.py') if p.stem.isidentifier() and not is_quarantined(p)]
 app_files += [(str(root / 'APP_VERSION.json'), '.')]
 for p in root.glob('*.jpg'): app_files.append((str(p), '.'))
 view_modules = ['views.' + p.stem for p in (root / 'views').glob('*.py') if p.stem != '__init__']
