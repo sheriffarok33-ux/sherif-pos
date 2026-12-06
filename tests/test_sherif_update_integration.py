@@ -3,9 +3,16 @@ import json
 import os
 import tempfile
 import unittest
-from pathlib import Path, PosixPath
+from pathlib import Path
 from unittest.mock import patch
 import central_updater as u
+
+
+class _WindowsOSProxy:
+    name = 'nt'
+
+    def __getattr__(self, name):
+        return getattr(os, name)
 
 
 class UpdateIntegrationTests(unittest.TestCase):
@@ -40,7 +47,7 @@ class UpdateIntegrationTests(unittest.TestCase):
                 "numbering_epoch": 2, "update_number": 28,
             }), encoding="utf-8")
             nonce = "a" * 32
-            with patch.object(u, "Path", PosixPath), patch.object(u.os, "name", "nt"), \
+            with patch.object(u, "os", _WindowsOSProxy()), \
                  patch.object(u.sys, "frozen", True, create=True), \
                  patch.object(u.sys, "executable", "C:/app/pos.exe"), \
                  patch.object(u, "ROOT", root), \
@@ -50,7 +57,7 @@ class UpdateIntegrationTests(unittest.TestCase):
             self.assertEqual(marker["state"], "ready")
             self.assertEqual(marker["release_seq"], 76)
             self.assertEqual(marker["pid"], os.getpid())
-            with patch.object(u, "Path", PosixPath), patch.object(u.os, "name", "nt"), \
+            with patch.object(u, "os", _WindowsOSProxy()), \
                  patch.object(u.sys, "frozen", True, create=True), \
                  patch.object(u.sys, "executable", "C:/app/pos.exe"), \
                  patch.object(u, "ROOT", root), \
@@ -79,7 +86,7 @@ class UpdateIntegrationTests(unittest.TestCase):
                 def start(self):
                     pass
 
-            with patch.object(u, "Path", PosixPath), patch.object(u.os, "name", "nt"), \
+            with patch.object(u, "os", _WindowsOSProxy()), \
                  patch.object(u.sys, "frozen", True, create=True), \
                  patch.object(u.sys, "executable", "C:/app/pos.exe"), \
                  patch.object(u.threading, "Thread", Thread), \
@@ -95,7 +102,7 @@ class UpdateIntegrationTests(unittest.TestCase):
     def test_service_does_not_start_without_explicit_channel(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
-            with patch.object(u, "Path", PosixPath), patch.object(u.os, "name", "nt"), \
+            with patch.object(u, "os", _WindowsOSProxy()), \
                  patch.object(u.sys, "frozen", True, create=True), \
                  patch.object(u.sys, "executable", "C:/app/pos.exe"):
                 self.assertFalse(u.start_sherif_update_service(root, data_root=root))
