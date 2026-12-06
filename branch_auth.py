@@ -259,6 +259,24 @@ def local_device_info():
         conn.close()
 
 
+def rename_local_device(device_name, actor_id):
+    """Change the local display label only; device and settlement identities are untouched."""
+    device_name=str(device_name or '').strip()
+    if not device_name or len(device_name)>80:raise ValueError('اسم الجهاز مطلوب وبحد أقصى 80 حرفًا')
+    from offline_store import get_local_connection
+    conn=get_local_connection(queue_writes=False)
+    try:
+        row=conn.execute('SELECT role,is_active FROM users WHERE id=?',(actor_id,)).fetchone()
+        if not row or not row['is_active'] or row['role'] not in ('Super_Admin','Manager'):
+            raise PermissionError('لا تملك صلاحية تعديل اسم الجهاز')
+        conn.execute("INSERT INTO local_meta(key,value) VALUES('device_name',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(device_name,))
+        conn.commit()
+        return {'device_name':device_name,'local':True}
+    except Exception:
+        conn.rollback();raise
+    finally:conn.close()
+
+
 def configure_standalone_device(branch_id, device_name, device_number, active, actor_id):
     """Bind local workstation metadata without contacting or enrolling a central server."""
     from sherif_network import server_enabled
@@ -310,7 +328,6 @@ def configure_standalone_device(branch_id, device_name, device_number, active, a
             raise
         finally:
             conn.close()
-
 
 def configure_local_device(branch_id, device_name, device_number, active=True, command_id=None, replacement_command_id=None, recovery=None):
     """Super Admin enrollment; retain identity and persist a crash-recovery intent."""
@@ -658,6 +675,11 @@ def admin_release_settlement_device():
 def admin_device_registry():
     if not _LAST_TOKEN:raise ValueError('يلزم تسجيل دخول Super Admin أونلاين')
     return _request('/admin/devices',token=(_setup_token() or _LAST_TOKEN))
+
+
+def admin_rename_device(device_id,branch_id,name):
+    if not _LAST_TOKEN:raise ValueError('يلزم تسجيل دخول الإدارة')
+    return _request('/admin/devices/rename',{'device_id':str(device_id),'branch_id':int(branch_id),'device_name':str(name)},(_setup_token() or _LAST_TOKEN))
 
 
 def admin_request_device_change(device_id,branch_id,number,name):

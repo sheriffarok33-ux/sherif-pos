@@ -34,6 +34,19 @@ def pending_changes(conn):
     rows=execute(conn,"SELECT command_id,device_id,from_branch_id,from_device_number,to_branch_id,to_device_number,device_name,status,requested_at,applied_at,error FROM branch_device_changes WHERE status IN ('pending','awaiting_local_confirmation','failed') ORDER BY requested_at DESC").fetchall()
     return [dict(r) for r in rows]
 
+def rename_device(conn,actor,device_id,branch_id,name):
+    """Update only device_name; never changes identity, branch, number, or settlement authority."""
+    branch_administrator(conn,actor)
+    try:device_id=str(uuid.UUID(str(device_id)));branch_id=int(branch_id)
+    except (ValueError,TypeError):raise ValueError('بيانات الجهاز غير صالحة') from None
+    name=str(name or '').strip()
+    if not name or len(name)>80:raise ValueError('اسم الجهاز مطلوب وبحد أقصى 80 حرفًا')
+    ensure_schema(conn)
+    row=execute(conn,'UPDATE branch_devices SET device_name=?,updated_at=CURRENT_TIMESTAMP WHERE device_id=? AND branch_id=? AND is_active=TRUE RETURNING device_id',(name,device_id,branch_id)).fetchone()
+    if not row:raise ValueError('الجهاز غير موجود أو غير نشط')
+    return {'device_id':device_id,'device_name':name,'updated':True}
+
+
 def request_change(conn,actor,device_id,branch_id,number,name):
     branch_administrator(conn,actor);ensure_schema(conn)
     device_id=str(uuid.UUID(device_id));number=str(number).strip();name=str(name).strip();branch_id=int(branch_id)

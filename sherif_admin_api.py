@@ -88,6 +88,24 @@ def install_admin_routes(app, connection_factory, actor_resolver):
         except Exception:
             conn.rollback();raise HTTPException(503,'Label update unavailable') from None
 
+    @app.post('/admin/devices/rename')
+    def rename_device(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor['role'] not in ('Super_Admin','Manager'): raise HTTPException(403,'Device administrator required')
+        try:
+            device=str(uuid.UUID(str(body.get('device_id'))));branch=int(body.get('branch_id'))
+            name=str(body.get('device_name') or '').strip()
+            if not 1<=branch<=2**31-1 or not 1<=len(name)<=80: raise ValueError
+        except (ValueError,TypeError): raise HTTPException(400,'Invalid device rename') from None
+        try:
+            conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS device_name TEXT')
+            row=conn.execute('UPDATE branch_devices SET device_name=%s,updated_at=CURRENT_TIMESTAMP WHERE device_id=%s AND branch_id=%s AND is_active=TRUE RETURNING device_id',(name,device,branch)).fetchone()
+            if not row: raise HTTPException(404,'Active device not found')
+            conn.commit()
+            return {'device_id':device,'branch_id':branch,'device_name':name,'updated':True}
+        except HTTPException: raise
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Device name update unavailable') from None
+
     @app.get('/license/revocations')
     def get_license_revocations(actor=Depends(actor_dep), conn=Depends(db_dep)):
         try: tenant=str(uuid.UUID(str(actor['tenant_id'])))
@@ -120,4 +138,3 @@ def install_admin_routes(app, connection_factory, actor_resolver):
         return {'updated':True}
 
     return app
-
