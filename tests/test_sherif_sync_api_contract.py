@@ -103,7 +103,7 @@ class _MemoryConnection:
 
 
 class _FakeApp:
-    def __init__(self):
+    def __init__(self, **_kwargs):
         self.routes = {}
 
     def _route(self, path):
@@ -114,6 +114,7 @@ class _FakeApp:
 
     get = _route
     post = _route
+    put = _route
 
 
 class _HTTPException(Exception):
@@ -183,6 +184,7 @@ class InvoiceContractTests(unittest.TestCase):
         fake_fastapi = types.ModuleType("fastapi")
         fake_fastapi.Depends = lambda dependency: dependency
         fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
         previous = sys.modules.get("fastapi")
         sys.modules["fastapi"] = fake_fastapi
         try:
@@ -229,6 +231,28 @@ class InvoiceContractTests(unittest.TestCase):
         self.assertEqual(connection.state["batches"], [(101, 4.0), (102, 3.0)])
         self.assertFalse(connection.state["invoices"])
         self.assertFalse(connection.state["receipts"])
+
+    def test_sync_routes_are_mounted_by_existing_api_service_without_network(self):
+        import importlib
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.FastAPI = _FakeApp
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous_fastapi = sys.modules.get("fastapi")
+        previous_service = sys.modules.pop("sherif_api_service", None)
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            service = importlib.import_module("sherif_api_service")
+            self.assertTrue({"/sync/branch-snapshot", "/sync/offline-users", "/sync/invoice", "/sync/invoice-reconcile"}.issubset(service.app.routes))
+        finally:
+            sys.modules.pop("sherif_api_service", None)
+            if previous_service is not None:
+                sys.modules["sherif_api_service"] = previous_service
+            if previous_fastapi is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous_fastapi
 
 
 if __name__ == "__main__":

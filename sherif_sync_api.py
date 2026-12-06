@@ -121,7 +121,7 @@ def parse_offline_auth_hash(stored):
 def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver):
     """Mount the existing client's snapshot, invoice upload and recovery routes."""
     import threading
-    from fastapi import Depends, HTTPException
+    from fastapi import Depends, HTTPException, Request
 
     schema_lock = threading.Lock()
     schema_ready = False
@@ -133,7 +133,7 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         finally:
             conn.close()
 
-    def actor_dep(request):
+    def actor_dep(request: Request):
         actor = actor_resolver(request)
         try:
             branch = int(actor.get("branch_id"))
