@@ -252,6 +252,30 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         return {"protocol": 2, "sync_generation": str(generation), "branches": branches,
                 "items": items, "batches": batches, "transfers": transfers}
 
+    @app.post("/sync/items/compare")
+    def compare_items(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Return the requested branch's current item values for read-only review."""
+        requested = body.get("item_ids") if isinstance(body, dict) else None
+        if not isinstance(requested, list) or len(requested) > 500 or any(type(item_id) is not int or item_id <= 0 for item_id in requested):
+            raise HTTPException(400, "Invalid item comparison request")
+        item_ids = sorted(set(requested))
+        branch_id = actor["branch_id"]
+        try:
+            require_branch(conn, branch_id)
+            if not item_ids:
+                conn.commit()
+                return {"branch_id": branch_id, "items": []}
+            items = _snapshot_rows(conn, """SELECT id,branch_id,item_name,quantity,buy_price,sale_price,avg_cost
+                FROM items WHERE branch_id=%s AND id = ANY(%s) ORDER BY id""", (branch_id, item_ids))
+            conn.commit()
+            return {"branch_id": branch_id, "items": items}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Item comparison unavailable") from None
+
     @app.post("/sync/invoice-reconcile")
     def reconcile(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
         ensure_schema(conn)

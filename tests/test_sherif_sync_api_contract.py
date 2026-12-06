@@ -124,6 +124,82 @@ class _HTTPException(Exception):
         super().__init__(detail)
 
 
+class _CompareCursor:
+    def __init__(self, rows=(), columns=()):
+        self.rows = list(rows)
+        self.description = [(name,) for name in columns]
+
+    def fetchone(self):
+        return self.rows.pop(0) if self.rows else None
+
+    def fetchall(self):
+        rows, self.rows = self.rows, []
+        return rows
+
+
+class _CompareConnection:
+    def __init__(self):
+        self.item_query = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)])
+        if q.startswith("select id,branch_id,item_name,quantity,buy_price,sale_price,avg_cost from items"):
+            self.item_query = (q, params)
+            self.asserted_branch, requested = params
+            rows = [(31, 7, "Test Item", 12.0, 2.0, 3.0, 2.5)] if self.asserted_branch == 7 and 31 in requested else []
+            return _CompareCursor(rows, ("id", "branch_id", "item_name", "quantity", "buy_price", "sale_price", "avg_cost"))
+        raise AssertionError("Unexpected SQL in item comparison test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class ItemComparisonRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/items/compare"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_comparison_is_read_only_and_branch_scoped(self):
+        connection = _CompareConnection()
+        result = self._route(connection)({"item_ids": [31, 999, 31]}, {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(result["branch_id"], 7)
+        self.assertEqual(result["items"], [{"id": 31, "branch_id": 7, "item_name": "Test Item", "quantity": 12.0, "buy_price": 2.0, "sale_price": 3.0, "avg_cost": 2.5}])
+        self.assertEqual(connection.item_query[1], (7, [31, 999]))
+        self.assertEqual(connection.commits, 1)
+
+    def test_comparison_rejects_invalid_item_ids_before_database_access(self):
+        connection = _CompareConnection()
+        with self.assertRaises(_HTTPException) as caught:
+            self._route(connection)({"item_ids": [0]}, {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIsNone(connection.item_query)
+
+
 class InvoiceContractTests(unittest.TestCase):
     def setUp(self):
         self.body = {
