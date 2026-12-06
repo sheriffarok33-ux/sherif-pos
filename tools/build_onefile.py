@@ -4,6 +4,10 @@ from pathlib import Path
 from setuptools import Extension
 import ast,hashlib,json,os,shutil,subprocess,sys,sysconfig
 ROOT=Path(__file__).resolve().parents[1]
+QUARANTINE=(ROOT/'POS_NO_NEED').resolve()
+def is_quarantined(path):
+ try: Path(path).resolve().relative_to(QUARANTINE); return True
+ except ValueError: return False
 STAGE=Path(os.environ.get('SHERIF_BUILD_STAGE', str(ROOT/'_TEMP_TESTS'/'sherif_build_20261119')))
 METADATA=Path(os.environ.get('SHERIF_BUILD_METADATA',str(ROOT/'APP_VERSION.json'))).resolve()
 DIST=Path(os.environ.get('SHERIF_BUILD_DIST',str(STAGE/'frozen'))).resolve()
@@ -30,6 +34,7 @@ previous={}
 if (STAGE/'source_map.json').is_file(): previous={r['source']:r for r in json.loads((STAGE/'source_map.json').read_text(encoding='utf-8'))}
 extensions=[]; reused=0; mapping=[]
 for source in sorted(ROOT.glob('*.py'))+sorted((ROOT/'views').glob('*.py')):
+ if is_quarantined(source): continue
  if not source.stem.isidentifier(): continue
  if source.name in {'sherif_admin_api.py','sherif_api_service.py','sherif_cloud_identity.py'}: continue
  relative=source.relative_to(ROOT).as_posix();raw=source.read_bytes();digest=hashlib.sha256(raw).hexdigest()
@@ -204,4 +209,3 @@ if r.returncode:raise RuntimeError('PyInstaller failed; see pyinstaller.log')
 out=DIST/'pos.exe'
 if not out.is_file():raise RuntimeError('Onefile executable missing')
 print('ONEFILE candidate:',out,flush=True)
-

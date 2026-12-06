@@ -3,8 +3,15 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 root = Path(SPECPATH).parent
 stream_data, stream_bins, stream_hidden = collect_all('streamlit')
-app_files = [(str(p), '.') for p in root.glob('*.py')]
-app_files += [(str(p), 'views') for p in (root / 'views').glob('*.py')]
+quarantine = (root / 'POS_NO_NEED').resolve()
+def is_quarantined(path):
+    try:
+        path.resolve().relative_to(quarantine)
+        return True
+    except ValueError:
+        return False
+app_files = [(str(p), '.') for p in root.glob('*.py') if not is_quarantined(p)]
+app_files += [(str(p), 'views') for p in (root / 'views').glob('*.py') if not is_quarantined(p)]
 app_files += [(str(root / 'APP_VERSION.json'), '.')]
 for p in root.glob('*.jpg'): app_files.append((str(p), '.'))
 view_modules = ['views.' + p.stem for p in (root / 'views').glob('*.py') if p.stem != '__init__']
