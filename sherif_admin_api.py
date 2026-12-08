@@ -106,6 +106,92 @@ def install_admin_routes(app, connection_factory, actor_resolver):
         except Exception:
             conn.rollback();raise HTTPException(503,'Device name update unavailable') from None
 
+    @app.get('/admin/devices/branches')
+    def registered_device_branches(actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor['role']!='Super_Admin':
+            raise HTTPException(403,'Super Admin required')
+        try:
+            rows=conn.execute('SELECT id,branch_name,branch_type,location FROM branches WHERE is_active=TRUE ORDER BY id').fetchall()
+            conn.commit()
+            return {'branches':[{'id':int(r[0]),'branch_name':r[1],'branch_type':r[2] or '',
+                                 'location':r[3] or ''} for r in rows]}
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Branch list unavailable') from None
+
+    @app.post('/admin/devices')
+    def issue_registered_device(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Issue a device credential only while a Super Admin completes a reserved registration."""
+        from sherif_device_auth import issue_device_token
+        if actor['role']!='Super_Admin':
+            raise HTTPException(403,'Super Admin required to complete device registration')
+        try:
+            device=str(uuid.UUID(str(body.get('device_id'))))
+            branch=int(body.get('branch_id'))
+            number=str(body.get('device_number') or '').strip()
+            if not number.isascii() or not number.isdecimal() or not 1<=int(number)<=999999999:raise ValueError
+            number=str(int(number))
+            active=body.get('is_active',True)
+            if active is not True or not (body.get('resume_existing') is True or body.get('reconfigure') is True):raise ValueError
+            name=str(body.get('device_name') or '').strip()
+            if name and len(name)>80:raise ValueError
+        except (ValueError,TypeError,AttributeError):
+            raise HTTPException(400,'Invalid device registration completion') from None
+        try:
+            conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS token_hash TEXT')
+            conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS device_name TEXT')
+            branch_row=conn.execute('SELECT id FROM branches WHERE id=%s AND is_active=TRUE',(branch,)).fetchone()
+            if not branch_row:raise HTTPException(409,'Target branch is unavailable')
+            registered=conn.execute('''SELECT branch_id,device_number,is_active FROM branch_devices
+                WHERE device_id=%s FOR UPDATE''',(device,)).fetchone()
+            if not registered:raise HTTPException(404,'Reserve the device in the registry first')
+            if not bool(registered[2]):raise HTTPException(409,'Inactive registrations require explicit administrative release')
+            if int(registered[0])!=branch or str(int(registered[1]))!=number:
+                raise HTTPException(409,'Device identity or branch differs from the reserved registration')
+            token,digest=issue_device_token()
+            if name:
+                updated=conn.execute('''UPDATE branch_devices SET token_hash=%s,device_name=%s,
+                    updated_at=CURRENT_TIMESTAMP WHERE device_id=%s AND branch_id=%s AND is_active=TRUE
+                    RETURNING device_id''',(digest,name,device,branch)).fetchone()
+            else:
+                updated=conn.execute('''UPDATE branch_devices SET token_hash=%s,updated_at=CURRENT_TIMESTAMP
+                    WHERE device_id=%s AND branch_id=%s AND is_active=TRUE RETURNING device_id''',
+                    (digest,device,branch)).fetchone()
+            if not updated:raise HTTPException(409,'Device registration changed')
+            conn.commit()
+            return {'device_id':device,'branch_id':branch,'device_number':number,
+                    'device_token':token,'active':True,'is_active':True,'registered':True}
+        except HTTPException:
+            conn.rollback();raise
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Device registration unavailable') from None
+
+    @app.get('/devices/registration-state')
+    def device_registration_state(request: Request, conn=Depends(db_dep)):
+        from sherif_device_auth import authenticate_device
+        raw_id=request.headers.get('x-device-id','')
+        try:
+            device=authenticate_device(conn,request.headers)
+        except ValueError:
+            conn.rollback()
+            try:device_id=str(uuid.UUID(raw_id))
+            except (ValueError,TypeError,AttributeError):device_id=''
+            raise HTTPException(403,{'code':'device_registration_invalid','device_id':device_id}) from None
+        try:
+            row=conn.execute('''SELECT device_number,is_active FROM branch_devices
+                WHERE device_id=%s AND branch_id=%s''',(device['device_id'],device['branch_id'])).fetchone()
+            if not row:
+                conn.rollback()
+                raise HTTPException(403,{'code':'device_registration_invalid','device_id':device['device_id']})
+            conn.commit()
+            return {'device_id':device['device_id'],'branch_id':device['branch_id'],
+                    'device_number':str(row[0]),'is_active':bool(row[1])}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503,'Device registration state unavailable') from None
+
     @app.get('/license/revocations')
     def get_license_revocations(actor=Depends(actor_dep), conn=Depends(db_dep)):
         try: tenant=str(uuid.UUID(str(actor['tenant_id'])))

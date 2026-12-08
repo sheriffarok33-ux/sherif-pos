@@ -177,6 +177,22 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
                     invoice_total NUMERIC NOT NULL, invoice_ids_hash CHAR(64) NOT NULL,
                     accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     PRIMARY KEY(tenant_id,branch_id,shift_date,shift_number), UNIQUE(tenant_id,shift_uuid))""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS sherif_sync_invoice_number_counters(
+                    tenant_id UUID NOT NULL, branch_id INTEGER NOT NULL, number_format TEXT NOT NULL,
+                    prefix TEXT NOT NULL, next_value BIGINT NOT NULL,
+                    PRIMARY KEY(tenant_id,branch_id,number_format,prefix))""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS sherif_sync_invoice_number_ranges(
+                    tenant_id UUID NOT NULL, branch_id INTEGER NOT NULL, device_id UUID NOT NULL,
+                    request_uuid UUID NOT NULL, sync_generation UUID NOT NULL,
+                    number_format TEXT NOT NULL, prefix TEXT NOT NULL,
+                    range_start BIGINT NOT NULL, range_end BIGINT NOT NULL,
+                    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY(tenant_id,device_id,request_uuid))""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS branch_device_heartbeats(
+                    device_id UUID NOT NULL, branch_id INTEGER NOT NULL,
+                    pending_invoices INTEGER NOT NULL, pending_operations INTEGER NOT NULL,
+                    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY(device_id,branch_id))""")
                 for column, sql_type in (
                     ("offline_uuid", "UUID"), ("invoice_number", "TEXT"), ("shift_uuid", "TEXT"),
                     ("source_device_id", "TEXT"), ("sold_at", "TIMESTAMP"), ("sync_generation", "UUID"),
@@ -331,6 +347,124 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         except Exception:
             conn.rollback()
             raise HTTPException(503, "Invoice receipt check unavailable") from None
+
+    @app.post("/sync/device-heartbeat")
+    def device_heartbeat(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Accept bounded queue telemetry only from the enrolled device credential."""
+        try:
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            pending_invoices = body.get("pending_invoices")
+            pending_operations = body.get("pending_operations")
+            if any(type(value) is not int or value < 0 or value > 10_000_000
+                   for value in (pending_invoices, pending_operations)):
+                raise SyncPayloadError("Invalid pending counts")
+            body_device_id = str(uuid.UUID(str(body.get("device_id"))))
+        except (SyncPayloadError, ValueError, TypeError, AttributeError):
+            raise HTTPException(400, "Invalid device heartbeat") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        from sherif_device_auth import authenticate_device
+        try:
+            try:
+                device = authenticate_device(conn, request.headers, branch_id)
+            except ValueError:
+                raise HTTPException(403, "Enrolled device credential required") from None
+            if body_device_id != device["device_id"]:
+                raise HTTPException(403, "Device identity mismatch")
+            ensure_schema(conn)
+            require_branch(conn, branch_id)
+            conn.execute("""INSERT INTO branch_device_heartbeats
+                (device_id,branch_id,pending_invoices,pending_operations,last_seen_at)
+                VALUES(%s,%s,%s,%s,now()) ON CONFLICT(device_id,branch_id) DO UPDATE SET
+                pending_invoices=EXCLUDED.pending_invoices,
+                pending_operations=EXCLUDED.pending_operations,last_seen_at=now()""",
+                (device["device_id"], branch_id, pending_invoices, pending_operations))
+            conn.commit()
+            return {"accepted": True, "device_id": device["device_id"], "branch_id": branch_id}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Device heartbeat unavailable") from None
+
+    @app.post("/sync/invoice-number-range")
+    def reserve_invoice_number_range(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Reserve one branch-wide block, idempotently scoped to the enrolled device request."""
+        try:
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            request_uuid = str(uuid.UUID(str(body.get("request_uuid"))))
+            generation = str(uuid.UUID(str(body.get("sync_generation"))))
+            if body.get("number_format") != "fixed_v1":
+                raise SyncPayloadError("Unsupported invoice number format")
+        except (SyncPayloadError, ValueError, TypeError, AttributeError):
+            raise HTTPException(400, "Invalid invoice number reservation") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        tenant = tenant_id()
+        ensure_schema(conn)
+        prefix = ""
+        try:
+            require_branch(conn, branch_id)
+            state = conn.execute("""SELECT generation FROM sherif_sync_branch_state
+                WHERE tenant_id=%s AND branch_id=%s FOR SHARE""", (tenant, branch_id)).fetchone()
+            if not state or str(state[0]) != generation:
+                raise HTTPException(409, "Branch generation mismatch")
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
+                         (tenant + ":invoice-numbers:" + str(branch_id) + ":" + prefix,))
+            prior = conn.execute("""SELECT branch_id,sync_generation,number_format,prefix,range_start,range_end
+                FROM sherif_sync_invoice_number_ranges WHERE tenant_id=%s AND device_id=%s
+                AND request_uuid=%s FOR UPDATE""", (tenant, device["device_id"], request_uuid)).fetchone()
+            if prior:
+                if (int(prior[0]) != branch_id or str(prior[1]) != generation
+                        or prior[2] != "fixed_v1" or prior[3] != prefix):
+                    raise HTTPException(409, "Invoice range request identity conflict")
+                conn.commit()
+                return {"branch_id": branch_id, "device_id": device["device_id"],
+                        "request_uuid": request_uuid, "sync_generation": generation,
+                        "number_format": "fixed_v1", "prefix": prefix,
+                        "start": int(prior[4]), "end": int(prior[5]), "duplicate": True}
+            branch_prefix = str(branch_id).zfill(2)
+            max_row = conn.execute("""SELECT COALESCE(MAX(CASE
+                    WHEN split_part(invoice_number,'-',1)=%s
+                     AND split_part(invoice_number,'-',2) ~ '^[0-9]{6,}$'
+                    THEN split_part(invoice_number,'-',2)::BIGINT ELSE 0 END),0)
+                FROM invoices WHERE branch_id=%s""", (branch_prefix, branch_id)).fetchone()
+            minimum_next = int(max_row[0] or 0) + 1
+            conn.execute("""INSERT INTO sherif_sync_invoice_number_counters
+                (tenant_id,branch_id,number_format,prefix,next_value) VALUES(%s,%s,'fixed_v1',%s,1)
+                ON CONFLICT(tenant_id,branch_id,number_format,prefix) DO NOTHING""",
+                (tenant, branch_id, prefix))
+            counter = conn.execute("""SELECT next_value FROM sherif_sync_invoice_number_counters
+                WHERE tenant_id=%s AND branch_id=%s AND number_format='fixed_v1' AND prefix=%s FOR UPDATE""",
+                (tenant, branch_id, prefix)).fetchone()
+            start = max(int(counter[0]), minimum_next)
+            end = start + 999
+            if end > 999_999_999_999:
+                raise HTTPException(409, "Invoice number range exhausted")
+            conn.execute("""UPDATE sherif_sync_invoice_number_counters SET next_value=%s
+                WHERE tenant_id=%s AND branch_id=%s AND number_format='fixed_v1' AND prefix=%s""",
+                (end + 1, tenant, branch_id, prefix))
+            conn.execute("""INSERT INTO sherif_sync_invoice_number_ranges
+                (tenant_id,branch_id,device_id,request_uuid,sync_generation,number_format,prefix,range_start,range_end)
+                VALUES(%s,%s,%s,%s,%s,'fixed_v1',%s,%s,%s)""",
+                (tenant, branch_id, device["device_id"], request_uuid, generation, prefix, start, end))
+            conn.commit()
+            return {"branch_id": branch_id, "device_id": device["device_id"],
+                    "request_uuid": request_uuid, "sync_generation": generation,
+                    "number_format": "fixed_v1", "prefix": prefix,
+                    "start": start, "end": end, "duplicate": False}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Invoice number reservation unavailable") from None
 
     @app.post("/sync/transfer-receipt")
     def receive_transfer_receipt(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):

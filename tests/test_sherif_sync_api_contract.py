@@ -4,6 +4,7 @@ import sys
 import types
 import unittest
 import uuid
+import hashlib
 
 from sherif_sync_api import SyncPayloadError, parse_invoice_payload, parse_offline_auth_hash
 
@@ -523,6 +524,318 @@ class ShiftSummaryRouteTests(unittest.TestCase):
             route(7, "not-a-date", {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
         self.assertEqual(date_error.exception.status_code, 400)
         self.assertIsNone(connection.summary_params)
+
+
+class _HeartbeatConnection:
+    def __init__(self, device_id, token):
+        self.device = (7, True, hashlib.sha256(token.encode("ascii")).hexdigest())
+        self.device_id = device_id
+        self.write = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if q.startswith("select branch_id,is_active,token_hash from branch_devices"):
+            return _CompareCursor([self.device] if params == (self.device_id,) else [])
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("insert into branch_device_heartbeats"):
+            self.write = params
+            return _CompareCursor()
+        raise AssertionError("Unexpected SQL in heartbeat test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class DeviceHeartbeatRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/device-heartbeat"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_heartbeat_requires_device_token_and_updates_only_its_branch(self):
+        device_id, token = str(uuid.uuid4()), "d" * 48
+        connection = _HeartbeatConnection(device_id, token)
+        request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token})
+        body = {"device_id": device_id, "branch_id": 7, "pending_invoices": 2, "pending_operations": 4}
+        result = self._route(connection)(body, request, {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertTrue(result["accepted"])
+        self.assertEqual(connection.write, (device_id, 7, 2, 4))
+        self.assertEqual(connection.commits, 2)  # Shared schema initialization and heartbeat write.
+
+    def test_heartbeat_rejects_bad_device_token_and_spoofed_branch(self):
+        device_id, token = str(uuid.uuid4()), "d" * 48
+        connection = _HeartbeatConnection(device_id, token)
+        route = self._route(connection)
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        body = {"device_id": device_id, "branch_id": 7, "pending_invoices": 0, "pending_operations": 0}
+        bad_request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": "x" * 48})
+        with self.assertRaises(_HTTPException) as token_error:
+            route(body, bad_request, actor, connection)
+        self.assertEqual(token_error.exception.status_code, 403)
+        good_request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token})
+        body["branch_id"] = 8
+        with self.assertRaises(_HTTPException) as branch_error:
+            route(body, good_request, actor, connection)
+        self.assertEqual(branch_error.exception.status_code, 403)
+        self.assertIsNone(connection.write)
+
+
+class _InvoiceNumberRangeConnection:
+    def __init__(self, device_id, token, generation, max_existing=0):
+        self.device_id = device_id
+        self.generation = generation
+        self.token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        self.max_existing = max_existing
+        self.counter = 1
+        self.reservations = {}
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if q.startswith("select branch_id,is_active,token_hash from branch_devices"):
+            return _CompareCursor([(7, True, self.token_hash)] if params == (self.device_id,) else [])
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("select generation from sherif_sync_branch_state"):
+            return _CompareCursor([(self.generation,)] if params == (str(uuid.UUID(int=1)), 7) else [])
+        if q.startswith("select pg_advisory_xact_lock"):
+            return _CompareCursor()
+        if q.startswith("select branch_id,sync_generation,number_format,prefix,range_start,range_end from sherif_sync_invoice_number_ranges"):
+            return _CompareCursor([self.reservations[(params[0], params[1], params[2])]]
+                                  if (params[0], params[1], params[2]) in self.reservations else [])
+        if q.startswith("select coalesce(max(case"):
+            return _CompareCursor([(self.max_existing,)] if params == ("07", 7) else [(0,)])
+        if q.startswith("insert into sherif_sync_invoice_number_counters"):
+            return _CompareCursor()
+        if q.startswith("select next_value from sherif_sync_invoice_number_counters"):
+            return _CompareCursor([(self.counter,)])
+        if q.startswith("update sherif_sync_invoice_number_counters set next_value="):
+            self.counter = params[0]
+            return _CompareCursor()
+        if q.startswith("insert into sherif_sync_invoice_number_ranges"):
+            tenant, branch, device, request_id, generation, prefix, start, end = params
+            self.reservations[(tenant, device, request_id)] = (
+                branch, generation, "fixed_v1", prefix, start, end)
+            return _CompareCursor()
+        raise AssertionError("Unexpected SQL in invoice number range test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class InvoiceNumberRangeRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/invoice-number-range"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_range_reservation_starts_after_existing_invoice_and_is_idempotent(self):
+        device_id, token, generation = str(uuid.uuid4()), "d" * 48, str(uuid.uuid4())
+        request_id = str(uuid.uuid4())
+        connection = _InvoiceNumberRangeConnection(device_id, token, generation, max_existing=1500)
+        route = self._route(connection)
+        request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token})
+        body = {"branch_id": 7, "request_uuid": request_id, "sync_generation": generation,
+                "number_format": "fixed_v1"}
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        first = route(body, request, actor, connection)
+        second = route(body, request, actor, connection)
+        self.assertEqual((first["start"], first["end"]), (1501, 2500))
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(second["duplicate"])
+        self.assertEqual((second["start"], second["end"]), (1501, 2500))
+        self.assertEqual(connection.counter, 2501)
+        self.assertEqual(first["device_id"], device_id)
+
+    def test_range_reservation_rejects_bad_device_and_generation(self):
+        device_id, token, generation = str(uuid.uuid4()), "d" * 48, str(uuid.uuid4())
+        connection = _InvoiceNumberRangeConnection(device_id, token, generation)
+        route = self._route(connection)
+        body = {"branch_id": 7, "request_uuid": str(uuid.uuid4()), "sync_generation": generation,
+                "number_format": "fixed_v1"}
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        bad_request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": "x" * 48})
+        with self.assertRaises(_HTTPException) as token_error:
+            route(body, bad_request, actor, connection)
+        self.assertEqual(token_error.exception.status_code, 403)
+        request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token})
+        body["sync_generation"] = str(uuid.uuid4())
+        with self.assertRaises(_HTTPException) as generation_error:
+            route(body, request, actor, connection)
+        self.assertEqual(generation_error.exception.status_code, 409)
+        self.assertFalse(connection.reservations)
+
+
+class _DeviceRegistrationConnection:
+    def __init__(self, device_id):
+        self.device_id = device_id
+        self.token_hash = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if q.startswith("alter table branch_devices add column"):
+            return _CompareCursor()
+        if q.startswith("select id from branches"):
+            return _CompareCursor([(7,)] if params == (7,) else [])
+        if q.startswith("select branch_id,device_number,is_active from branch_devices"):
+            return _CompareCursor([(7, "1", True)] if params == (self.device_id,) else [])
+        if q.startswith("update branch_devices set token_hash="):
+            self.token_hash = params[0]
+            return _CompareCursor([(self.device_id,)])
+        raise AssertionError("Unexpected SQL in device registration test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class DeviceRegistrationCredentialTests(unittest.TestCase):
+    def test_admin_registration_returns_raw_token_once_and_stores_only_hash(self):
+        from sherif_admin_api import install_admin_routes
+        device_id = str(uuid.uuid4())
+        connection = _DeviceRegistrationConnection(device_id)
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            actor = {"id": 12, "role": "Super_Admin", "tenant_id": str(uuid.UUID(int=1))}
+            install_admin_routes(app, lambda: connection, lambda _request: actor)
+            result = app.routes["/admin/devices"]({"device_id": device_id, "branch_id": 7,
+                "device_number": "01", "is_active": True, "resume_existing": True, "device_name": "Test"}, actor, connection)
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+        self.assertTrue(result["active"])
+        self.assertEqual(result["device_number"], "1")
+        self.assertEqual(connection.token_hash, hashlib.sha256(result["device_token"].encode("ascii")).hexdigest())
+        self.assertNotEqual(connection.token_hash, result["device_token"])
+        self.assertEqual(connection.commits, 1)
+
+    def test_registration_state_is_confirmed_with_device_credential(self):
+        from sherif_admin_api import install_admin_routes
+        from sherif_device_auth import issue_device_token
+        device_id = str(uuid.uuid4())
+        token, digest = issue_device_token()
+
+        class StateConnection:
+            commits = 0
+
+            def execute(self, sql, params=()):
+                q = " ".join(sql.lower().split())
+                if q.startswith("select branch_id,is_active,token_hash from branch_devices"):
+                    return _CompareCursor([(7, True, digest)] if params == (device_id,) else [])
+                if q.startswith("select device_number,is_active from branch_devices"):
+                    return _CompareCursor([("1", True)] if params == (device_id, 7) else [])
+                raise AssertionError("Unexpected SQL in registration state test: " + q)
+
+            def commit(self):
+                self.commits += 1
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        connection = StateConnection()
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_admin_routes(app, lambda: connection, lambda _request: {})
+            endpoint = app.routes["/devices/registration-state"]
+            result = endpoint(types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token}), connection)
+            self.assertEqual(result, {"device_id": device_id, "branch_id": 7, "device_number": "1", "is_active": True})
+            with self.assertRaises(_HTTPException) as caught:
+                endpoint(types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": "z" * 48}), connection)
+            self.assertEqual(caught.exception.status_code, 403)
+            self.assertEqual(caught.exception.detail["device_id"], device_id)
+
+            class DatabaseFailure(StateConnection):
+                calls = 0
+
+                def execute(self, sql, params=()):
+                    self.calls += 1
+                    if self.calls == 1:
+                        return _CompareCursor([(7, True, digest)])
+                    raise RuntimeError("database unavailable")
+
+            with self.assertRaises(_HTTPException) as unavailable:
+                endpoint(types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token}), DatabaseFailure())
+            self.assertEqual(unavailable.exception.status_code, 503)
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
 
 
 class InvoiceContractTests(unittest.TestCase):
