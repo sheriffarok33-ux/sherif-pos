@@ -718,6 +718,99 @@ class InvoiceNumberRangeRouteTests(unittest.TestCase):
         self.assertFalse(connection.reservations)
 
 
+class _ContentReconciliationConnection:
+    def __init__(self, device_id, token):
+        self.device_id = device_id
+        self.token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        self.query = None
+        self.query_params = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if q.startswith("select branch_id,is_active,token_hash from branch_devices"):
+            return _CompareCursor([(7, True, self.token_hash)] if params == (self.device_id,) else [])
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("select column_name from information_schema.columns"):
+            return _CompareCursor([(name,) for name in ("id", "branch_id", "item_code", "item_name", "quantity", "password")])
+        if q.startswith('select "id","item_code","item_name","quantity" from "items"'):
+            self.query, self.query_params = q, params
+            return _CompareCursor([(51, "A1", "Apple", 3), (54, "B2", "Bread", 8), (59, "C3", "Coffee", 2)])
+        raise AssertionError("Unexpected SQL in content reconciliation test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class ContentReconciliationRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/content-reconciliation/page"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_page_is_keyset_paged_branch_scoped_and_excludes_credentials(self):
+        from control_services import reconciliation_digest
+        device_id, token = str(uuid.uuid4()), "d" * 48
+        connection = _ContentReconciliationConnection(device_id, token)
+        request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token})
+        body = {"branch_id": 7, "table": "items", "after_id": 50, "limit": 2,
+                "columns": ["item_code", "item_name", "quantity", "password"]}
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        result = self._route(connection)(body, request, actor, connection)
+        self.assertTrue(result["read_only"])
+        self.assertEqual(result["fields"], ["item_code", "item_name", "quantity"])
+        self.assertEqual(result["missing_columns"], ["password"])
+        self.assertEqual([row["remote_id"] for row in result["rows"]], [51, 54])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["next_id"], 54)
+        self.assertNotIn("password", connection.query)
+        self.assertEqual(connection.query_params, (7, 50, 3))
+        self.assertEqual(result["rows"][0]["digest"], reconciliation_digest(
+            {"item_code": "A1", "item_name": "Apple", "quantity": 3}, result["fields"]))
+
+    def test_page_rejects_other_branch_and_unapproved_table(self):
+        device_id, token = str(uuid.uuid4()), "d" * 48
+        connection = _ContentReconciliationConnection(device_id, token)
+        route = self._route(connection)
+        request = types.SimpleNamespace(headers={"x-device-id": device_id, "x-device-token": token})
+        actor = {"id": 12, "role": "Cashier", "branch_id": 7}
+        body = {"branch_id": 8, "table": "items", "after_id": 0, "limit": 10, "columns": ["item_name"]}
+        with self.assertRaises(_HTTPException) as branch_error:
+            route(body, request, actor, connection)
+        self.assertEqual(branch_error.exception.status_code, 403)
+        body.update(branch_id=7, table="users; DROP TABLE invoices")
+        with self.assertRaises(_HTTPException) as table_error:
+            route(body, request, actor, connection)
+        self.assertEqual(table_error.exception.status_code, 400)
+        self.assertIsNone(connection.query)
+
+
 class _DeviceRegistrationConnection:
     def __init__(self, device_id):
         self.device_id = device_id

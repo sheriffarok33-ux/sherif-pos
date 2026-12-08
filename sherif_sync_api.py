@@ -297,6 +297,99 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             conn.rollback()
             raise HTTPException(503, "Item comparison unavailable") from None
 
+    @app.post("/sync/content-reconciliation/page")
+    def content_reconciliation_page(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Read-only, branch-scoped keyset page used to compare current business projections."""
+        tables = {
+            "invoices", "items", "inventory_batches", "purchases", "purchase_items", "suppliers",
+            "customers", "expenses", "revenues", "stock_adjustments", "production_logs",
+            "transfer_logs", "transfer_safety_log", "financial_vouchers", "treasury_movements",
+            "supplier_payments", "employees", "employee_financial_transactions", "document_registry",
+            "damaged_stock", "shift_closures", "shift_settlement_adjustments", "users",
+            "user_branch_permissions",
+        }
+        try:
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            table = body.get("table")
+            after_id = body.get("after_id")
+            limit = body.get("limit")
+            requested = body.get("columns")
+            if (table not in tables or type(after_id) is not int or after_id < 0
+                    or type(limit) is not int or not 1 <= limit <= 100
+                    or not isinstance(requested, list) or len(requested) > 128
+                    or any(not isinstance(name, str) or not name.isidentifier() for name in requested)
+                    or len(set(requested)) != len(requested)):
+                raise SyncPayloadError("Invalid reconciliation page")
+        except (SyncPayloadError, TypeError, ValueError):
+            raise HTTPException(400, "Invalid reconciliation page") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        ensure_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            column_rows = conn.execute("""SELECT column_name FROM information_schema.columns
+                WHERE table_schema=current_schema() AND table_name=%s ORDER BY ordinal_position""",
+                (table,)).fetchall()
+            available = {str(row[0]) for row in column_rows}
+            if "id" not in available:
+                conn.commit()
+                return {"read_only": True, "state": "table_unavailable", "table": table,
+                        "branch_id": branch_id, "device_id": device["device_id"]}
+            from control_services import reconciliation_columns, reconciliation_digest
+            safe = set(reconciliation_columns(available))
+            fields = sorted(set(requested) & safe)
+            missing = sorted(set(requested) - safe)
+            identity_fields = ("offline_uuid", "invoice_number") if table == "invoices" else ()
+            identity_fields = tuple(name for name in identity_fields if name in available)
+            selected = ["id"] + fields + [name for name in identity_fields if name not in fields]
+            predicates = []
+            params = []
+            if "branch_id" in available:
+                predicates.append('"branch_id"=%s')
+                params.append(branch_id)
+            elif {"from_branch_id", "to_branch_id"} <= available:
+                predicates.append('("from_branch_id"=%s OR "to_branch_id"=%s)')
+                params.extend((branch_id, branch_id))
+            elif table == "purchase_items" and "purchase_id" in available:
+                predicates.append('EXISTS(SELECT 1 FROM purchases p WHERE p.id="purchase_items".purchase_id AND p.branch_id=%s)')
+                params.append(branch_id)
+            else:
+                conn.commit()
+                return {"read_only": True, "state": "unsupported_scope", "table": table,
+                        "branch_id": branch_id, "device_id": device["device_id"]}
+            predicates.append('"id">%s')
+            params.append(after_id)
+            query = ('SELECT ' + ','.join('"' + name + '"' for name in selected)
+                     + ' FROM "' + table + '" WHERE ' + ' AND '.join(predicates)
+                     + ' ORDER BY "id" LIMIT %s')
+            params.append(limit + 1)
+            rows = conn.execute(query, tuple(params)).fetchall()
+            complete = len(rows) <= limit
+            rows = rows[:limit]
+            proofs = []
+            for row in rows:
+                values = dict(zip(selected, row))
+                image = {name: values.get(name) for name in fields}
+                identity = {name: values.get(name) for name in identity_fields if values.get(name) is not None}
+                proofs.append({"remote_id": int(values["id"]), "digest": reconciliation_digest(image, fields),
+                               "identity": identity, "identity_proven": bool(identity_fields) and len(identity) == len(identity_fields)})
+            conn.commit()
+            return {"read_only": True, "state": "checked", "table": table, "branch_id": branch_id,
+                    "device_id": device["device_id"], "fields": fields, "missing_columns": missing,
+                    "rows": proofs, "complete": complete,
+                    "next_id": int(rows[-1][0]) if rows and not complete else 0}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Content reconciliation unavailable") from None
+
     @app.post("/sync/receipts/check")
     def check_invoice_receipts(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
         """Read-only recovery proof for invoices previously accepted by this tenant."""
