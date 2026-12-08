@@ -4,8 +4,6 @@ The contract intentionally targets SHERIF's existing numeric branch/user/item
 tables used by Windows SQLite sync. A UUID-only Cloud identity is rejected
 until an explicit numeric identity mapping exists; IDs are never guessed.
 """
-from __future__ import annotations
-
 import hashlib
 import json
 import uuid

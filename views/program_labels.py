@@ -25,4 +25,3 @@ def show_page(menu_groups):
             st.rerun()
         except Exception as exc:
             st.error(str(exc))
-

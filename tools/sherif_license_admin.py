@@ -68,4 +68,3 @@ def main():
     if getattr(args,'hours',1)<1 or getattr(args,'hours',1)>24:raise SystemExit('hours must be between 1 and 24')
     args.run(args)
 if __name__=='__main__':main()
-

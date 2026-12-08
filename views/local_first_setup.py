@@ -61,4 +61,3 @@ def show_local_first_setup():
     st.cache_data.clear()
     st.success('تم إعداد الجهاز محليًا. سجل الدخول بحساب المدير.')
     st.rerun()
-

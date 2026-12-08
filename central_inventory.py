@@ -514,4 +514,3 @@ def restore_central_web_session():
         branch_id=user['branch_id'],connection_mode='central_postgresql',_reference_sync_done_this_login=True,
         _central_web_device=user['device_id'])
 
-

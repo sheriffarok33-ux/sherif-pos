@@ -97,4 +97,3 @@ def show_dashboard(username, role, branch_id=None):
         metrics(aggregate(bid))
         st.divider()
     st.caption('الإيرادات = الفواتير + الإيرادات اليدوية. الربح المتوقع يخص المخزون الحالي فقط، وليس صافي الربح. جمع الكميات عبر وحدات مختلفة مؤشر تقريبي.')
-

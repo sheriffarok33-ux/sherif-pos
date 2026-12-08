@@ -99,9 +99,9 @@ def run_after_safe_exit(root, owner_pid, ticket, timeout=120):
             or info.get('clean_exit') is not True or info.get('restart') is not True
             or set(info)!={'pid','action','clean_exit','restart'}):
         raise ValueError('Safe exit was not confirmed')
-    # The WebView/server child can outlive the guarded parent briefly.
-    # Do not replace pos.exe until every installed image has exited.
-    while updater.installed_pos_image_present(root, 'pos.exe'):
+    # The WebView/server child can outlive the guarded parent briefly. Wait for
+    # every installed pos.exe image before entering the replacement path.
+    while updater.installed_pos_image_present(root,'pos.exe'):
         time.sleep(0.25)
     return run(root)
 
@@ -123,8 +123,6 @@ def recover_after_startup_exit(root, owner_pid, timeout=120):
     process=subprocess.Popen([str(root/'pos.exe')],cwd=str(root),stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     return {'state':'rolled_back_and_restarted','pid':process.pid}
-
-
 
 
 def main():

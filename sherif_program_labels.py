@@ -118,4 +118,3 @@ def request_sync():
   if _SYNCING or time.monotonic()-_LAST_SYNC<20:return False
   _SYNCING=True;_LAST_SYNC=time.monotonic()
  threading.Thread(target=_sync_worker,name='sherif-label-sync',daemon=True).start();return True
-

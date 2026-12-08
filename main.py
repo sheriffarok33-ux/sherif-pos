@@ -1920,4 +1920,3 @@ elif choice == "📈 ملخص الخزينة والتقارير":
     except ImportError as e:
         st.warning("⚠️ ملف شاشة ملخص الخزينة والتقارير غير موجود.")
         st.code(str(e))
-

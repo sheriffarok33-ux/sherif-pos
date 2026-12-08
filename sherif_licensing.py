@@ -206,4 +206,3 @@ def request_revocation_sync():
             with lock:globals()['_REVOCATION_SYNCING']=False
     threading.Thread(target=worker,name='sherif-license-check',daemon=True).start()
     return True
-

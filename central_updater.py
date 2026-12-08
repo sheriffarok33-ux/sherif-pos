@@ -1020,8 +1020,6 @@ def mark_update_healthy(root=ROOT):
 def _local_db_for(root):
     from sherif_paths import local_db
     requested = Path(root).resolve()
-    # Frozen app modules live under PyInstaller's extraction directory while
-    # SHERIF_DATA_DIR points to the persistent client data directory.
     if os.environ.get("SHERIF_DATA_DIR") and requested == ROOT.resolve():
         return local_db()
     return local_db(root)
@@ -1385,7 +1383,6 @@ def startup_update_handoff(root=ROOT):
     if (stage / 'request.json').is_file() and (stage / 'candidate.zip').is_file():
         return schedule_sherif_after_exit(root, clean_exit=True)
     return False
-
 
 
 def request_rollback(root=ROOT):
@@ -1828,6 +1825,9 @@ def try_idle_shutdown(root, runtime, recovery=False, explicit=False):
         if quiescing():builtins._abuzaid_update_quiescing=False
         raise
 
+
+
+
 def finish_stopped_update(root, runtime):
     """Exit this frozen EXE after Runtime stopped and any signed ticket is certified."""
     root=Path(root).resolve()
@@ -1873,6 +1873,7 @@ def finish_stopped_update(root, runtime):
         except Exception:pass
     os._exit(0)
     return True  # Reached only by the isolated test's exit stub.
+
 
 def arm_stopped_update_exit(root,runtime):
     """Keep the launcher alive until its guarded exit is certified or refused."""
@@ -2337,6 +2338,7 @@ def request_program_exit(root=ROOT):
     builtins._abuzaid_explicit_exit_thread=current;current.start()
     return True
 
+
 def request_safe_exit():
     request_program_exit(ROOT)
 
@@ -2594,4 +2596,3 @@ if __name__ == "__main__":
         except Exception as exc:
             atomic_json(ROOT / ".updates" / "worker_error.json",
                         {"error_type": type(exc).__name__, "time": int(time.time())})
-

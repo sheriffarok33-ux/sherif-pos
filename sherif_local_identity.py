@@ -151,4 +151,3 @@ def provision_fresh(conn, company, branch_name, device_name, username, password,
     except Exception:
         conn.rollback()
         raise
-

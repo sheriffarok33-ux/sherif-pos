@@ -409,4 +409,3 @@ def render_branch_devices(branch_id):
         st.session_state['_device_branch_request']=int(branch_id)
         st.session_state['page']='__BRANCH_DEVICE_ADMIN__'
         st.rerun()
-
