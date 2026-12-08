@@ -170,6 +170,13 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
                     invoice_number TEXT NOT NULL, total_amount NUMERIC NOT NULL,
                     accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     PRIMARY KEY(tenant_id,offline_uuid), UNIQUE(tenant_id,remote_invoice_id))""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS sherif_sync_shift_receipts(
+                    tenant_id UUID NOT NULL, branch_id INTEGER NOT NULL, shift_date DATE NOT NULL,
+                    shift_number INTEGER NOT NULL, shift_uuid UUID, device_id TEXT NOT NULL DEFAULT '',
+                    sync_generation UUID NOT NULL, invoice_count INTEGER NOT NULL,
+                    invoice_total NUMERIC NOT NULL, invoice_ids_hash CHAR(64) NOT NULL,
+                    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY(tenant_id,branch_id,shift_date,shift_number), UNIQUE(tenant_id,shift_uuid))""")
                 for column, sql_type in (
                     ("offline_uuid", "UUID"), ("invoice_number", "TEXT"), ("shift_uuid", "TEXT"),
                     ("source_device_id", "TEXT"), ("sold_at", "TIMESTAMP"), ("sync_generation", "UUID"),
@@ -323,6 +330,86 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         except Exception:
             conn.rollback()
             raise HTTPException(503, "Transfer receipt unavailable") from None
+
+    @app.post("/sync/shift-close")
+    def receive_shift_close(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Record closure evidence for already-synced invoices; never replays sales or stock."""
+        try:
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            shift_number = _positive_int(body.get("shift_number"), "shift number")
+            shift_date = __import__("datetime").date.fromisoformat(str(body.get("shift_date")))
+            generation = str(uuid.UUID(str(body.get("sync_generation"))))
+            raw_ids = body.get("invoice_uuids")
+            if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 5000:
+                raise SyncPayloadError("Invalid shift invoices")
+            invoice_ids = [str(uuid.UUID(str(value))) for value in raw_ids]
+            if len(set(invoice_ids)) != len(invoice_ids):
+                raise SyncPayloadError("Duplicate shift invoice identity")
+            shift_uuid = str(uuid.UUID(str(body.get("shift_uuid")))) if body.get("shift_uuid") else None
+            device_id = str(body.get("device_id") or "").strip()
+            if len(device_id) > 120:
+                raise SyncPayloadError("Invalid device identity")
+        except (SyncPayloadError, ValueError, TypeError, AttributeError):
+            raise HTTPException(400, "Invalid shift close") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        tenant = tenant_id()
+        ensure_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            state = conn.execute("""SELECT generation FROM sherif_sync_branch_state
+                WHERE tenant_id=%s AND branch_id=%s FOR SHARE""", (tenant, branch_id)).fetchone()
+            if not state or str(state[0]) != generation:
+                raise HTTPException(409, "Branch generation mismatch")
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
+                         (tenant + ":shift:" + str(branch_id) + ":" + shift_date.isoformat() + ":" + str(shift_number),))
+            cursor = conn.execute("""SELECT offline_uuid,sync_generation,shift_uuid,source_device_id,total_amount
+                FROM invoices WHERE branch_id=%s AND offline_uuid=ANY(%s::uuid[])""",
+                (branch_id, invoice_ids))
+            rows = cursor.fetchall()
+            found = {str(row[0]): row for row in rows}
+            if set(found) != set(invoice_ids):
+                raise HTTPException(409, "Some shift invoices are not synced to this branch")
+            for row in rows:
+                if str(row[1]) != generation:
+                    raise HTTPException(409, "Shift invoice generation mismatch")
+                if shift_uuid and str(row[2] or "") != shift_uuid:
+                    raise HTTPException(409, "Shift invoice identity mismatch")
+                if device_id and row[3] and str(row[3]) != device_id:
+                    raise HTTPException(409, "Shift invoice device mismatch")
+            invoice_total = sum((Decimal(str(row[4] or 0)) for row in rows), Decimal(0))
+            invoice_ids_hash = hashlib.sha256("\n".join(sorted(invoice_ids)).encode("ascii")).hexdigest()
+            key = (tenant, branch_id, shift_date.isoformat(), shift_number)
+            prior = conn.execute("""SELECT invoice_ids_hash,sync_generation,invoice_count,invoice_total,shift_uuid
+                FROM sherif_sync_shift_receipts WHERE tenant_id=%s AND branch_id=%s
+                AND shift_date=%s AND shift_number=%s FOR UPDATE""", key).fetchone()
+            if prior:
+                same_uuid = (str(prior[4] or "") == str(shift_uuid or ""))
+                if (prior[0].strip() != invoice_ids_hash or str(prior[1]) != generation
+                        or int(prior[2]) != len(invoice_ids) or Decimal(str(prior[3])) != invoice_total or not same_uuid):
+                    raise HTTPException(409, "Shift close identity payload conflict")
+                conn.commit()
+                return {"branch_id": branch_id, "shift_date": shift_date.isoformat(),
+                        "shift_number": shift_number, "shift_uuid": shift_uuid,
+                        "invoice_count": len(invoice_ids), "invoice_total": str(invoice_total),
+                        "duplicate": True}
+            conn.execute("""INSERT INTO sherif_sync_shift_receipts
+                (tenant_id,branch_id,shift_date,shift_number,shift_uuid,device_id,sync_generation,
+                 invoice_count,invoice_total,invoice_ids_hash)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (tenant, branch_id, shift_date.isoformat(), shift_number, shift_uuid, device_id,
+                 generation, len(invoice_ids), invoice_total, invoice_ids_hash))
+            conn.commit()
+            return {"branch_id": branch_id, "shift_date": shift_date.isoformat(),
+                    "shift_number": shift_number, "shift_uuid": shift_uuid,
+                    "invoice_count": len(invoice_ids), "invoice_total": str(invoice_total),
+                    "duplicate": False}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Shift close unavailable") from None
 
     @app.post("/sync/invoice-reconcile")
     def reconcile(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):

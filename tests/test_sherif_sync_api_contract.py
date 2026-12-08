@@ -285,6 +285,105 @@ class TransferReceiptRouteTests(unittest.TestCase):
         self.assertEqual(connection.transfer[2], "بانتظار تأكيد الكاشير")
 
 
+class _ShiftCloseConnection:
+    def __init__(self, generation, shift_uuid, invoice_ids):
+        self.generation = generation
+        self.invoice_ids = set(invoice_ids)
+        self.shift_uuid = shift_uuid
+        self.receipt = None
+        self.commits = 0
+        self.rollbacks = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ", "create unique")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("select generation from sherif_sync_branch_state"):
+            return _CompareCursor([(self.generation,)] if params[1] == 7 else [])
+        if q.startswith("select pg_advisory_xact_lock"):
+            return _CompareCursor()
+        if q.startswith("select offline_uuid,sync_generation,shift_uuid,source_device_id,total_amount from invoices"):
+            branch_id, requested = params
+            rows = [(identity, self.generation, self.shift_uuid, "device-a", 12.5)
+                    for identity in self.invoice_ids & set(map(str, requested))] if branch_id == 7 else []
+            return _CompareCursor(rows)
+        if q.startswith("select invoice_ids_hash,sync_generation,invoice_count,invoice_total,shift_uuid from sherif_sync_shift_receipts"):
+            return _CompareCursor([self.receipt] if self.receipt else [])
+        if q.startswith("insert into sherif_sync_shift_receipts"):
+            tenant, branch, day, number, shift_uuid, device, generation, count, total, digest = params
+            self.receipt = (digest, generation, count, total, shift_uuid)
+            return _CompareCursor()
+        raise AssertionError("Unexpected SQL in shift close test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        pass
+
+
+class ShiftCloseRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "username": "cashier", "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/shift-close"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_close_receipt_is_idempotent_and_does_not_replay_invoice(self):
+        generation, shift_uuid, invoice_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        connection = _ShiftCloseConnection(generation, shift_uuid, [invoice_id])
+        route = self._route(connection)
+        actor = {"id": 12, "username": "cashier", "role": "Cashier", "branch_id": 7}
+        body = {"branch_id": 7, "shift_date": "2026-12-08", "shift_number": 1,
+                "shift_uuid": shift_uuid, "device_id": "device-a", "sync_generation": generation,
+                "invoice_uuids": [invoice_id]}
+        first = route(body, actor, connection)
+        second = route(body, actor, connection)
+        self.assertEqual(first["invoice_count"], 1)
+        self.assertEqual(first["invoice_total"], "12.5")
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(connection.commits, 3)
+
+    def test_close_rejects_other_branch_and_unsynced_invoice(self):
+        generation, shift_uuid, invoice_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        connection = _ShiftCloseConnection(generation, shift_uuid, [])
+        route = self._route(connection)
+        actor = {"id": 12, "username": "cashier", "role": "Cashier", "branch_id": 7}
+        body = {"branch_id": 8, "shift_date": "2026-12-08", "shift_number": 1,
+                "shift_uuid": shift_uuid, "device_id": "device-a", "sync_generation": generation,
+                "invoice_uuids": [invoice_id]}
+        with self.assertRaises(_HTTPException) as branch_error:
+            route(body, actor, connection)
+        self.assertEqual(branch_error.exception.status_code, 403)
+        body["branch_id"] = 7
+        with self.assertRaises(_HTTPException) as invoice_error:
+            route(body, actor, connection)
+        self.assertEqual(invoice_error.exception.status_code, 409)
+        self.assertIsNone(connection.receipt)
+
+
 class InvoiceContractTests(unittest.TestCase):
     def setUp(self):
         self.body = {
