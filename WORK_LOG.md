@@ -2068,3 +2068,7 @@
 - الملفات البرمجية المعدلة: `control_services.py`, `database.py`, `sherif_admin_api.py`, `sherif_api_service.py`, `sherif_sync_api.py`, `views/branch_reset_service.py`, `tests/test_sherif_sync_api_contract.py`; أضيف `sherif_erp_sync.py`.
 - الحدود المتبقية: نجاح هذه العقود لا يثبت تغطية كل جداول الأعمال أو دورة كل شاشة عميل/خادم أو الجاهزية التجارية الشاملة؛ لا تزال مطابقة بقية outbox والـpayloads وتغطية العمليات غير المختبرة مطلوبة. لم يُنشر إصدار Windows، ولم يتغير مفتاح توقيع.
 - الخطوة التالية: مراجعة/دمج هذا التغيير المصدر في Git محليًا، ثم دفعه إلى `main` مع منع إطلاق Windows إذا لم يتطلب مسار CI ذلك.
+
+## 8 ديسمبر 2026 — تسجيل رفع مسارات PostgreSQL
+- اكتمل الدفع إلى `sheriffarok33-ux/sherif-pos/main` عند commit `c51c893`؛ الوسم `[skip windows release]` منع إصدار Windows. لم تُنشر حزمة ولا تغيرت قاعدة إنتاج.
+- المتابعة: مطابقة بقية أحداث outbox التي يرسلها عميل Windows وتغطية جداولها/صلاحياتها تدريجيًا؛ نتائج هذه الدفعة لا تعني اكتمال التغطية التجارية لكل العمليات.
