@@ -415,28 +415,31 @@ def apply_exception_settlement(conn, *, settlement_uuid, branch_id, item_id, inv
     from zoneinfo import ZoneInfo
     import sqlite3
     raw=getattr(conn,'_conn',conn)
+    def field(row, name, index):
+        try:return row[name]
+        except (KeyError,TypeError,IndexError):return row[index]
     if isinstance(raw,sqlite3.Connection) and not raw.in_transaction:raw.execute('BEGIN IMMEDIATE')
     lock='' if isinstance(raw,sqlite3.Connection) else ' FOR UPDATE'
     _control_execute(conn,'SELECT id FROM branches WHERE id=?'+lock,(branch_id,)).fetchone()
     digest=hashlib.sha256(payload_json.encode('utf-8')).hexdigest()
     old=_control_execute(conn,'SELECT payload_hash,result_json FROM exception_settlements WHERE settlement_uuid=?',(settlement_uuid,)).fetchone()
     if old:
-        if old['payload_hash']!=digest:raise ValueError('هوية التسوية مستخدمة بمحتوى مختلف')
-        return json.loads(old['result_json'])
+        if field(old,'payload_hash',0)!=digest:raise ValueError('هوية التسوية مستخدمة بمحتوى مختلف')
+        return json.loads(field(old,'result_json',1))
     actor=_control_execute(conn,'SELECT role,is_active FROM users WHERE id=?',(actor_id,)).fetchone()
-    if not actor or not actor['is_active'] or not account_login_allowed(conn,actor_id) or actor['role'] not in ('Super_Admin','Admin','Manager','General_Supervisor'):
+    if not actor or not field(actor,'is_active',1) or not account_login_allowed(conn,actor_id) or field(actor,'role',0) not in ('Super_Admin','Admin','Manager','General_Supervisor'):
         raise PermissionError('لا توجد صلاحية لتسوية العجز')
     authority=_control_execute(conn,'SELECT device_id,authority_uuid,is_released FROM branch_settlement_authorities WHERE branch_id=?'+lock,(branch_id,)).fetchone()
-    if not authority or authority['is_released'] or authority['device_id']!=device_id or authority['authority_uuid']!=authority_uuid:
+    if not authority or field(authority,'is_released',2) or field(authority,'device_id',0)!=device_id or field(authority,'authority_uuid',1)!=authority_uuid:
         raise PermissionError('هذا الجهاز غير مفوض لتسويات الفرع')
     if invoice_table not in ('invoices','branch_exception_cache'):raise ValueError('Invalid invoice evidence source')
     if invoice_table=='branch_exception_cache':
         cache=_control_execute(conn,'SELECT authority_uuid FROM branch_exception_cache WHERE id=?',(invoice_id,)).fetchone()
-        if not cache or cache['authority_uuid']!=authority_uuid:raise ValueError('Cached exception authority is stale')
+        if not cache or field(cache,'authority_uuid',0)!=authority_uuid:raise ValueError('Cached exception authority is stale')
     invoice=_control_execute(conn,'SELECT branch_id,notes FROM '+invoice_table+' WHERE id=?'+lock,(invoice_id,)).fetchone()
     item=_control_execute(conn,'SELECT item_name FROM items WHERE id=? AND branch_id=?'+lock,(item_id,branch_id)).fetchone()
-    if not invoice or int(invoice['branch_id'])!=int(branch_id) or not item:raise ValueError('مرجع التسوية لا يتبع الفرع')
-    notes=json.loads(invoice['notes'] or '{}')
+    if not invoice or int(field(invoice,'branch_id',0))!=int(branch_id) or not item:raise ValueError('مرجع التسوية لا يتبع الفرع')
+    notes=json.loads(field(invoice,'notes',1) or '{}')
     matches=[e for e in notes.get('stock_exceptions',[]) if str(e.get('item_id'))==str(item_id if exception_item_id is None else exception_item_id)]
     if len(matches)!=1:raise ValueError('مرجع الاستثناء مفقود أو ملتبس؛ يلزم مراجعة')
     exception=matches[0];shortfall=Decimal(str(exception['shortfall_qty']));amount=Decimal(str(quantity))
@@ -457,7 +460,7 @@ def apply_exception_settlement(conn, *, settlement_uuid, branch_id, item_id, inv
             'remaining_quantity':str(remaining),'accepted':True}
     _control_execute(conn,'UPDATE items SET quantity=quantity+? WHERE id=? AND branch_id=?',(float(amount),item_id,branch_id))
     _control_execute(conn,'''INSERT INTO stock_adjustments(branch_id,item_id,item_name,quantity,adjustment_type,loss_or_gain_value,notes)
-        VALUES(?,?,?,?,?,?,?)''',(branch_id,item_id,item['item_name'],float(amount),'فائض',0,
+        VALUES(?,?,?,?,?,?,?)''',(branch_id,item_id,field(item,'item_name',0),float(amount),'فائض',0,
         'exception-settlement:'+settlement_uuid+' invoice:'+invoice_identity))
     exception.update(surplus_adjustment_done=remaining==0,surplus_adjustment_qty=float(settled),
                      surplus_remaining_qty=float(remaining),surplus_adjustment_by=actor_id,surplus_adjustment_at=now)

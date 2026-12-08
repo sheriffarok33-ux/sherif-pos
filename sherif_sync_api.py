@@ -123,6 +123,12 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
 
     schema_lock = threading.Lock()
     schema_ready = False
+    settlement_schema_lock = threading.Lock()
+    settlement_schema_ready = False
+    reset_schema_lock = threading.Lock()
+    reset_schema_ready = False
+    erp_schema_lock = threading.Lock()
+    erp_schema_ready = False
 
     def db_dep():
         conn = connection_factory()
@@ -208,6 +214,53 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
                 conn.rollback()
                 raise HTTPException(503, "SHERIF synchronization schema unavailable") from None
 
+    def ensure_settlement_schema(conn):
+        nonlocal settlement_schema_ready
+        if settlement_schema_ready:
+            return
+        with settlement_schema_lock:
+            if settlement_schema_ready:
+                return
+            try:
+                from control_services import ensure_governance_schema
+                ensure_governance_schema(conn)
+                conn.commit()
+                settlement_schema_ready = True
+            except Exception:
+                conn.rollback()
+                raise HTTPException(503, "Settlement schema unavailable") from None
+
+    def ensure_reset_schema(conn):
+        nonlocal reset_schema_ready
+        if reset_schema_ready:
+            return
+        with reset_schema_lock:
+            if reset_schema_ready:
+                return
+            try:
+                from views.branch_reset_service import ensure_schema as ensure_branch_reset_schema
+                ensure_branch_reset_schema(conn)
+                conn.commit()
+                reset_schema_ready = True
+            except Exception:
+                conn.rollback()
+                raise HTTPException(503, "Branch reset schema unavailable") from None
+
+    def ensure_erp_schema(conn):
+        nonlocal erp_schema_ready
+        if erp_schema_ready:
+            return
+        with erp_schema_lock:
+            if erp_schema_ready:
+                return
+            try:
+                from sherif_erp_sync import ensure_schema as ensure_erp_sync_schema
+                ensure_erp_sync_schema(conn)
+                erp_schema_ready = True
+            except Exception:
+                conn.rollback()
+                raise HTTPException(503, "ERP synchronization schema unavailable") from None
+
     def _dict_rows(cursor, rows):
         names = [getattr(column, "name", column[0]) for column in cursor.description]
         return [dict(zip(names, row)) for row in rows]
@@ -253,11 +306,14 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
     @app.get("/sync/branch-snapshot")
     def branch_snapshot(actor=Depends(actor_dep), conn=Depends(db_dep)):
         ensure_schema(conn)
+        ensure_reset_schema(conn)
         branch = actor["branch_id"]
         require_branch(conn, branch)
         tenant = tenant_id()
         conn.execute("INSERT INTO sherif_sync_branch_state(tenant_id,branch_id,generation) VALUES(%s,%s,%s) ON CONFLICT(tenant_id,branch_id) DO NOTHING", (tenant, branch, str(uuid.uuid4())))
         generation = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s", (tenant, branch)).fetchone()[0]
+        from views.branch_reset_service import head as branch_reset_head
+        reset_head = branch_reset_head(conn, branch)
         try:
             branches = _snapshot_rows(conn, "SELECT id,branch_name,branch_type,location,is_active FROM branches WHERE id=%s", (branch,))
             items = _snapshot_rows(conn, "SELECT * FROM items WHERE branch_id=%s ORDER BY id", (branch,))
@@ -270,7 +326,7 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         except Exception:
             conn.rollback()
             raise HTTPException(503, "Branch reference data unavailable") from None
-        return {"protocol": 2, "sync_generation": str(generation), "branches": branches,
+        return {"protocol": 2, "sync_generation": str(generation), "branch_reset_head": reset_head, "branches": branches,
                 "items": items, "batches": batches, "transfers": transfers}
 
     @app.post("/sync/items/compare")
@@ -480,6 +536,271 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         except Exception:
             conn.rollback()
             raise HTTPException(503, "Device heartbeat unavailable") from None
+
+    @app.get("/sync/settlement-authority")
+    def settlement_authority(request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Return only the settlement authority bound to this authenticated device."""
+        branch_id = actor["branch_id"]
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        ensure_settlement_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            row = conn.execute("""SELECT branch_id,device_id,authority_uuid,approved_by,approved_at,is_released
+                FROM branch_settlement_authorities WHERE branch_id=%s""", (branch_id,)).fetchone()
+            authority = None
+            if row and str(row[1]) == device["device_id"] and not bool(row[5]):
+                authority = {"branch_id": int(row[0]), "device_id": str(row[1]),
+                             "authority_uuid": str(row[2]), "approved_by": int(row[3]),
+                             "approved_at": str(row[4]), "is_released": 0}
+            conn.commit()
+            return {"branch_id": branch_id, "device_id": device["device_id"], "authority": authority}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Settlement authority unavailable") from None
+
+    @app.post("/sync/exception-settlement")
+    def receive_exception_settlement(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Apply one authorized exception settlement and its receipt atomically."""
+        try:
+            settlement_id = str(uuid.UUID(str(body.get("settlement_uuid"))))
+            invoice_id = str(uuid.UUID(str(body.get("invoice_uuid"))))
+            authority_id = str(uuid.UUID(str(body.get("authority_uuid"))))
+            generation = str(uuid.UUID(str(body.get("sync_generation"))))
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            actor_id = _positive_int(body.get("actor_id"), "actor")
+            device_id = str(uuid.UUID(str(body.get("device_id"))))
+            reference = body.get("item_reference")
+            if (not isinstance(reference, dict) or reference.get("table") != "items"
+                    or type(reference.get("remote_id")) is not int or reference["remote_id"] <= 0
+                    or type(reference.get("local_id")) is not int or reference["local_id"] <= 0):
+                raise ValueError
+            quantity = body.get("quantity")
+            amount = Decimal(str(quantity))
+            if not isinstance(quantity, str) or not amount.is_finite() or amount <= 0 or amount > Decimal("1000000000"):
+                raise ValueError
+        except (ValueError, TypeError, InvalidOperation, AttributeError):
+            raise HTTPException(400, "Invalid exception settlement") from None
+        if branch_id != actor["branch_id"] or actor_id != actor["id"]:
+            raise HTTPException(403, "Settlement identity scope mismatch")
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        if device["device_id"] != device_id:
+            raise HTTPException(403, "Settlement device identity mismatch")
+        ensure_schema(conn)
+        ensure_settlement_schema(conn)
+        try:
+            generation_row = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s FOR SHARE",
+                                          (tenant_id(), branch_id)).fetchone()
+            if not generation_row or str(generation_row[0]) != generation:
+                raise HTTPException(409, "Branch generation mismatch")
+            require_branch(conn, branch_id)
+            invoice = conn.execute("SELECT id,branch_id FROM invoices WHERE offline_uuid=%s", (invoice_id,)).fetchone()
+            if not invoice or int(invoice[1]) != branch_id:
+                raise HTTPException(409, "Settlement invoice is not present in the branch")
+            # Hash exactly the stable client payload; sync_generation is transport scope, not receipt content.
+            payload = {key: body[key] for key in ("settlement_uuid", "branch_id", "invoice_uuid", "item_reference",
+                       "quantity", "device_id", "authority_uuid", "actor_id")}
+            canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            from control_services import apply_exception_settlement
+            result = apply_exception_settlement(conn, settlement_uuid=settlement_id, branch_id=branch_id,
+                item_id=reference["remote_id"], invoice_id=int(invoice[0]), invoice_identity=invoice_id,
+                device_id=device_id, authority_uuid=authority_id, quantity=str(amount), actor_id=actor_id,
+                payload_json=canonical, sync_status="confirmed", invoice_table="invoices")
+            conn.commit()
+            return result
+        except HTTPException:
+            conn.rollback()
+            raise
+        except PermissionError:
+            conn.rollback()
+            raise HTTPException(403, "Settlement authority or user permission is invalid") from None
+        except ValueError:
+            conn.rollback()
+            raise HTTPException(409, "Settlement conflicts with current invoice or stock evidence") from None
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Exception settlement unavailable; retry with the same identity") from None
+
+    @app.get("/sync/exception-targets")
+    def exception_targets(request: Request, after_id: int = 0, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Return bounded branch exception evidence and authoritative settled totals."""
+        if type(after_id) is not int or after_id < 0:
+            raise HTTPException(400, "Invalid exception cursor")
+        branch_id = actor["branch_id"]
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except (ValueError, AttributeError):
+            raise HTTPException(403, "Enrolled device credential required") from None
+        ensure_settlement_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            authority = conn.execute("SELECT authority_uuid,is_released FROM branch_settlement_authorities WHERE branch_id=%s AND device_id=%s",
+                                     (branch_id, device["device_id"])).fetchone()
+            if not authority or bool(authority[1]):
+                raise HTTPException(403, "Device has no active settlement authority")
+            rows = conn.execute("""SELECT i.id,i.offline_uuid,i.invoice_number,i.notes,i.user_id,b.branch_name,u.username
+                FROM invoices i JOIN branches b ON b.id=i.branch_id LEFT JOIN users u ON u.id=i.user_id
+                WHERE i.branch_id=%s AND i.id>%s ORDER BY i.id LIMIT 101""", (branch_id, after_id)).fetchall()
+            complete = len(rows) <= 100
+            page = rows[:100]
+            targets, unresolved = [], []
+            for row in page:
+                try:
+                    notes = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
+                except (ValueError, TypeError):
+                    unresolved.append({"id": int(row[0]), "reason": "invalid_invoice_notes"})
+                    continue
+                exceptions = notes.get("stock_exceptions", []) if isinstance(notes, dict) else []
+                if not exceptions:
+                    continue
+                normalized = []
+                for exception in exceptions:
+                    try:
+                        item_id = _positive_int(exception.get("item_id"), "item")
+                        shortfall = Decimal(str(exception.get("shortfall_qty")))
+                        if not shortfall.is_finite() or shortfall <= 0:
+                            raise ValueError
+                        settled_row = conn.execute("""SELECT COALESCE(SUM(quantity::numeric),0)
+                            FROM exception_settlements WHERE branch_id=%s AND item_id=%s AND invoice_identity=%s""",
+                            (branch_id, item_id, str(row[1]))).fetchone()
+                        settled = Decimal(str(settled_row[0] or 0))
+                        normalized.append({**exception, "item_id": item_id,
+                                           "shortfall_qty": str(shortfall), "central_settled_qty": str(settled)})
+                    except (AttributeError, TypeError, ValueError, InvalidOperation):
+                        unresolved.append({"id": int(row[0]), "reason": "invalid_exception_reference"})
+                if normalized:
+                    targets.append({"id": int(row[0]), "branch_id": branch_id,
+                        "user_id": int(row[4]) if row[4] is not None else 0,
+                        "offline_uuid": str(row[1]), "invoice_number": row[2] or "",
+                        "branch_name": row[5] or "", "username": row[6] or "", "exceptions": normalized})
+            conn.commit()
+            return {"branch_id": branch_id, "device_id": device["device_id"],
+                    "authority_uuid": str(authority[0]), "targets": targets, "unresolved": unresolved,
+                    "complete": complete, "next_id": int(page[-1][0]) if page and not complete else 0}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Exception targets unavailable") from None
+
+    @app.get("/sync/branch-resets")
+    def branch_reset_commands(request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Return only reset commands addressed to this authenticated device."""
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, actor["branch_id"])
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        try:
+            ensure_reset_schema(conn)
+            from views.branch_reset_service import commands_for_device
+            result = commands_for_device(conn, device)
+            conn.commit()
+            return result
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Branch reset commands unavailable") from None
+
+    @app.post("/sync/branch-reset-ack")
+    def acknowledge_branch_reset(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        try:
+            reset_id = str(uuid.UUID(str(body.get("reset_id"))))
+            generation = str(uuid.UUID(str(body.get("generation"))))
+            status = body.get("status")
+            error = body.get("error")
+            if status not in ("applied", "failed") or (error is not None and not isinstance(error, str)):
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(400, "Invalid branch reset acknowledgement") from None
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, actor["branch_id"])
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        try:
+            ensure_reset_schema(conn)
+            from views.branch_reset_service import acknowledge
+            result = acknowledge(conn, device, reset_id, generation, status, error)
+            conn.commit()
+            return result
+        except HTTPException:
+            conn.rollback()
+            raise
+        except ValueError:
+            conn.rollback()
+            raise HTTPException(409, "Reset acknowledgement does not match an assigned command") from None
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Branch reset acknowledgement unavailable") from None
+
+    @app.post("/sync/erp-receipts/check")
+    def check_erp_receipts(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        try:
+            branch_id=_positive_int(body.get('branch_id'),'branch');probes=body.get('probes')
+            if (not isinstance(probes,list) or len(probes)>100 or any(not isinstance(p,dict) for p in probes)):
+                raise ValueError
+            normalized=[]
+            for probe in probes:
+                identity=str(uuid.UUID(str(probe.get('transaction_uuid'))));digest=probe.get('payload_hash')
+                if not isinstance(digest,str) or len(digest)!=64 or any(ch not in '0123456789abcdef' for ch in digest):raise ValueError
+                normalized.append((identity,digest))
+            if len({identity for identity,_ in normalized})!=len(normalized):raise ValueError
+        except (ValueError,TypeError,AttributeError):raise HTTPException(400,'Invalid ERP receipt probe') from None
+        if branch_id!=actor['branch_id']:raise HTTPException(403,'Branch access denied')
+        from sherif_device_auth import authenticate_device
+        try:device=authenticate_device(conn,request.headers,branch_id)
+        except ValueError:raise HTTPException(403,'Enrolled device credential required') from None
+        try:
+            ensure_erp_schema(conn);tenant=tenant_id();receipts={}
+            for identity,digest in normalized:
+                row=conn.execute('''SELECT payload_hash,branch_id,device_id FROM sherif_sync_erp_receipts
+                    WHERE tenant_id=%s AND transaction_uuid=%s''',(tenant,identity)).fetchone()
+                if not row:receipts[identity]='receipt_missing'
+                elif int(row[1])==branch_id and str(row[2])==device['device_id'] and row[0].strip()==digest:
+                    receipts[identity]='receipt_hash_match'
+                else:receipts[identity]='receipt_hash_conflict'
+            conn.commit()
+            return {'branch_id':branch_id,'device_id':device['device_id'],'receipts':receipts,
+                    'read_only':True,'assurance':'receipt_hash_only'}
+        except HTTPException:conn.rollback();raise
+        except Exception:conn.rollback();raise HTTPException(503,'ERP receipt check unavailable') from None
+
+    @app.post('/sync/erp')
+    def receive_erp_transaction(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        from sherif_device_auth import authenticate_device
+        try:device=authenticate_device(conn,request.headers,actor['branch_id'])
+        except ValueError:raise HTTPException(403,'Enrolled device credential required') from None
+        try:
+            ensure_schema(conn);ensure_erp_schema(conn)
+            from sherif_erp_sync import apply_transaction,ERPConflict
+            tenant=tenant_id()
+            ensure_reset_schema(conn)
+            conn.execute('BEGIN')
+            from views.branch_reset_service import check_upload_generation
+            check_upload_generation(conn,actor['branch_id'],body.get('sync_generation'))
+            result=apply_transaction(conn,tenant_id=tenant,branch_id=actor['branch_id'],
+                device_id=device['device_id'],actor_id=actor['id'],role=actor['role'],body=body)
+            conn.commit()
+            return result
+        except HTTPException:conn.rollback();raise
+        except PermissionError:conn.rollback();raise HTTPException(403,'ERP operation is not authorized for this user') from None
+        except ValueError:conn.rollback();raise HTTPException(409,'ERP transaction conflicts with current server data or identity mappings') from None
+        except Exception:conn.rollback();raise HTTPException(503,'ERP transaction unavailable; local operation remains queued') from None
 
     @app.post("/sync/invoice-number-range")
     def reserve_invoice_number_range(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
@@ -764,8 +1085,11 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             raise HTTPException(403, "Branch access denied")
         tenant = tenant_id()
         ensure_schema(conn)
+        ensure_reset_schema(conn)
         try:
             conn.execute("BEGIN")
+            from views.branch_reset_service import check_upload_generation
+            check_upload_generation(conn,invoice["branch_id"],invoice["sync_generation"])
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tenant + ":" + invoice["offline_uuid"],))
             state = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s FOR SHARE", (tenant, invoice["branch_id"])).fetchone()
             if not state or str(state[0]) != invoice["sync_generation"]:

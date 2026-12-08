@@ -1,12 +1,18 @@
 """Durable branch reset generations and per-workstation execution receipts."""
 import json,uuid,hmac
 from views.device_registry import execute,super_admin
-from views.branch_reset_plan import normalized,make_plan,fingerprint,apply_plan,scalar,quote
+from views.branch_reset_plan import normalized,make_plan,fingerprint,apply_plan,scalar,quote,sqlite
 
 def ensure_schema(conn):
     execute(conn,'''CREATE TABLE IF NOT EXISTS branch_reset_state(branch_id INTEGER PRIMARY KEY REFERENCES branches(id),generation TEXT NOT NULL,reset_id TEXT NOT NULL,updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
     execute(conn,'''CREATE TABLE IF NOT EXISTS branch_reset_commands(reset_id TEXT PRIMARY KEY,reset_seq BIGSERIAL UNIQUE,branch_id INTEGER NOT NULL REFERENCES branches(id),generation TEXT NOT NULL,choices_json TEXT NOT NULL,requested_by INTEGER NOT NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
-    execute(conn,'''CREATE TABLE IF NOT EXISTS branch_reset_devices(reset_id TEXT NOT NULL REFERENCES branch_reset_commands(reset_id),device_id TEXT NOT NULL REFERENCES branch_devices(device_id),status TEXT NOT NULL DEFAULT 'pending',error TEXT,applied_at TIMESTAMP,PRIMARY KEY(reset_id,device_id))''')
+    execute(conn,'''CREATE TABLE IF NOT EXISTS branch_reset_devices(reset_id TEXT NOT NULL REFERENCES branch_reset_commands(reset_id),device_id UUID NOT NULL REFERENCES branch_devices(device_id),status TEXT NOT NULL DEFAULT 'pending',error TEXT,applied_at TIMESTAMP,PRIMARY KEY(reset_id,device_id))''')
+    raw=getattr(conn,'_connection',None)
+    is_postgres=not sqlite(conn) and raw is not None and hasattr(raw,'cursor')
+    if is_postgres:
+        column=execute(conn,"SELECT data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='branch_reset_devices' AND column_name='device_id'").fetchone()
+        if column and column['data_type']!='uuid':
+            execute(conn,"ALTER TABLE branch_reset_devices ALTER COLUMN device_id TYPE UUID USING device_id::uuid")
 
 def head(conn,branch_id):
     if not scalar(execute(conn,"SELECT to_regclass('branch_reset_state')").fetchone()):return None

@@ -18,8 +18,9 @@ class _ConnectionAdapter:
     def __init__(self, connection):
         self._connection=connection;self._cursors=[]
     def execute(self, sql, params=None):
-        cursor=self._connection.cursor();self._cursors.append(cursor)
-        cursor.execute(sql, params or ())
+        from psycopg2.extras import DictCursor
+        cursor=self._connection.cursor(cursor_factory=DictCursor);self._cursors.append(cursor)
+        cursor.execute(sql.replace('?', '%s'), params or ())
         return cursor
     def cursor(self, *args, **kwargs):return self._connection.cursor(*args, **kwargs)
     def __enter__(self):self._connection.__enter__();return self

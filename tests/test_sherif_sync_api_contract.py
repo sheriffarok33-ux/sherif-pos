@@ -40,6 +40,8 @@ class _MemoryConnection:
         q = " ".join(sql.lower().split())
         if "to_regclass('invoices')" in q:
             return _Cursor([("invoices",)])
+        if "to_regclass('branch_reset_state')" in q:
+            return _Cursor([(None,)])
         if q.startswith(("create ", "alter ", "select pg_advisory", "create unique")):
             return _Cursor()
         if q == "begin":
@@ -819,6 +821,8 @@ class _DeviceRegistrationConnection:
 
     def execute(self, sql, params=()):
         q = " ".join(sql.lower().split())
+        if q.startswith(("create ", "alter ")):
+            return _CompareCursor()
         if q.startswith("alter table branch_devices add column"):
             return _CompareCursor()
         if q.startswith("select id from branches"):
@@ -866,7 +870,85 @@ class DeviceRegistrationCredentialTests(unittest.TestCase):
         self.assertEqual(result["device_number"], "1")
         self.assertEqual(connection.token_hash, hashlib.sha256(result["device_token"].encode("ascii")).hexdigest())
         self.assertNotEqual(connection.token_hash, result["device_token"])
-        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.commits, 2)  # Schema initialization and credential issue.
+
+
+class _ReservedDeviceConnection:
+    def __init__(self):
+        self.row = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if q.startswith(("create ", "alter ")):
+            return _CompareCursor()
+        if q.startswith("select id from branches"):
+            return _CompareCursor([(7,)] if params == (7,) else [])
+        if q.startswith("select branch_id,device_number,token_hash,is_active from branch_devices"):
+            if self.row and params == (self.row["device_id"],):
+                return _CompareCursor([(self.row["branch_id"], self.row["device_number"],
+                                        self.row["token_hash"], self.row["is_active"])])
+            return _CompareCursor([])
+        if q.startswith("select branch_id,device_number,is_active from branch_devices"):
+            if self.row and params == (self.row["device_id"],):
+                return _CompareCursor([(self.row["branch_id"], self.row["device_number"], self.row["is_active"])])
+            return _CompareCursor([])
+        if q.startswith("insert into branch_devices"):
+            device, branch, number, name = params
+            self.row = {"device_id": device, "branch_id": branch, "device_number": number,
+                        "device_name": name, "token_hash": None, "is_active": True}
+            return _CompareCursor()
+        if q.startswith("update branch_devices set token_hash="):
+            self.row["token_hash"] = params[0]
+            return _CompareCursor([(self.row["device_id"],)])
+        raise AssertionError("Unexpected SQL in reserved device test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class ReservedDeviceEnrollmentTests(unittest.TestCase):
+    def test_reserve_then_issue_device_credential_once(self):
+        from sherif_admin_api import install_admin_routes
+        device_id = str(uuid.uuid4())
+        connection = _ReservedDeviceConnection()
+        actor = {"id": 12, "role": "Super_Admin", "tenant_id": str(uuid.UUID(int=1))}
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_admin_routes(app, lambda: connection, lambda _request: actor)
+            reservation = app.routes["/admin/devices/reserve"](
+                {"device_id": device_id, "branch_id": 7, "device_number": "02", "device_name": "POS 2"},
+                actor, connection)
+            duplicate = app.routes["/admin/devices/reserve"](
+                {"device_id": device_id, "branch_id": 7, "device_number": "2"}, actor, connection)
+            self.assertTrue(reservation["reserved"])
+            self.assertFalse(reservation["duplicate"])
+            self.assertTrue(duplicate["duplicate"])
+            self.assertNotIn("device_token", reservation)
+            self.assertIsNone(connection.row["token_hash"])
+            issued = app.routes["/admin/devices"]({"device_id": device_id, "branch_id": 7,
+                "device_number": "2", "complete_registration": True}, actor, connection)
+            self.assertTrue(issued["registered"])
+            self.assertEqual(connection.row["token_hash"],
+                hashlib.sha256(issued["device_token"].encode("ascii")).hexdigest())
+            self.assertNotEqual(connection.row["token_hash"], issued["device_token"])
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
 
     def test_registration_state_is_confirmed_with_device_credential(self):
         from sherif_admin_api import install_admin_routes
@@ -876,10 +958,14 @@ class DeviceRegistrationCredentialTests(unittest.TestCase):
 
         class StateConnection:
             commits = 0
+            device_queries = 0
 
             def execute(self, sql, params=()):
                 q = " ".join(sql.lower().split())
+                if q.startswith(("create ", "alter ")):
+                    return _CompareCursor()
                 if q.startswith("select branch_id,is_active,token_hash from branch_devices"):
+                    self.device_queries += 1
                     return _CompareCursor([(7, True, digest)] if params == (device_id,) else [])
                 if q.startswith("select device_number,is_active from branch_devices"):
                     return _CompareCursor([("1", True)] if params == (device_id, 7) else [])
@@ -913,11 +999,12 @@ class DeviceRegistrationCredentialTests(unittest.TestCase):
             self.assertEqual(caught.exception.detail["device_id"], device_id)
 
             class DatabaseFailure(StateConnection):
-                calls = 0
-
                 def execute(self, sql, params=()):
-                    self.calls += 1
-                    if self.calls == 1:
+                    q = " ".join(sql.lower().split())
+                    if q.startswith(("create ", "alter ")):
+                        return _CompareCursor()
+                    if q.startswith("select branch_id,is_active,token_hash from branch_devices"):
+                        self.device_queries += 1
                         return _CompareCursor([(7, True, digest)])
                     raise RuntimeError("database unavailable")
 
@@ -1051,7 +1138,11 @@ class InvoiceContractTests(unittest.TestCase):
         sys.modules["fastapi"] = fake_fastapi
         try:
             service = importlib.import_module("sherif_api_service")
-            self.assertTrue({"/sync/branch-snapshot", "/sync/offline-users", "/sync/invoice", "/sync/invoice-reconcile"}.issubset(service.app.routes))
+            self.assertTrue({"/sync/branch-snapshot", "/sync/offline-users", "/sync/invoice", "/sync/invoice-reconcile",
+                             "/sync/settlement-authority", "/sync/exception-settlement", "/sync/exception-targets",
+                             "/sync/branch-resets", "/sync/branch-reset-ack",
+                             "/admin/branch-reset/preview", "/admin/branch-reset/execute",
+                             "/sync/erp", "/sync/erp-receipts/check"}.issubset(service.app.routes))
         finally:
             sys.modules.pop("sherif_api_service", None)
             if previous_service is not None:
@@ -1060,6 +1151,18 @@ class InvoiceContractTests(unittest.TestCase):
                 sys.modules.pop("fastapi", None)
             else:
                 sys.modules["fastapi"] = previous_fastapi
+
+
+class ERPOutboxContractTests(unittest.TestCase):
+    def test_erp_payload_hash_is_canonical_and_sql_is_not_an_allowed_event(self):
+        from sherif_erp_sync import ERP_TABLES, payload_hash
+        body={"protocol":1,"transaction_uuid":str(uuid.uuid4()),"device_id":str(uuid.uuid4()),
+              "actor_id":12,"sync_generation":str(uuid.uuid4()),"events":[{"table":"expenses","local_id":1}]}
+        reordered=dict(reversed(list(body.items())))
+        self.assertEqual(payload_hash(body),payload_hash(reordered))
+        self.assertIn("expenses",ERP_TABLES)
+        self.assertNotIn("users",ERP_TABLES)
+        self.assertNotIn("sql",ERP_TABLES)
 
 
 if __name__ == "__main__":

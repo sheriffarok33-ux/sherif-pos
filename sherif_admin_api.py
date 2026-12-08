@@ -45,6 +45,14 @@ def install_admin_routes(app, connection_factory, actor_resolver):
                 actor_id TEXT NOT NULL, accepted_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
             conn.execute('''CREATE TABLE IF NOT EXISTS sherif_license_revocations(
                 tenant_id UUID PRIMARY KEY, envelope JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS branch_devices(
+                device_id UUID PRIMARY KEY, branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+                device_number BIGINT NOT NULL CHECK(device_number>0), device_name TEXT,
+                token_hash TEXT, is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(branch_id,device_number))''')
+            conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS device_name TEXT')
+            conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS token_hash TEXT')
+            conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()')
             conn.commit();schema_state['ready']=True
 
     @app.get('/sync/program-labels')
@@ -97,6 +105,7 @@ def install_admin_routes(app, connection_factory, actor_resolver):
             if not 1<=branch<=2**31-1 or not 1<=len(name)<=80: raise ValueError
         except (ValueError,TypeError): raise HTTPException(400,'Invalid device rename') from None
         try:
+            ensure_schema(conn)
             conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS device_name TEXT')
             row=conn.execute('UPDATE branch_devices SET device_name=%s,updated_at=CURRENT_TIMESTAMP WHERE device_id=%s AND branch_id=%s AND is_active=TRUE RETURNING device_id',(name,device,branch)).fetchone()
             if not row: raise HTTPException(404,'Active device not found')
@@ -111,12 +120,175 @@ def install_admin_routes(app, connection_factory, actor_resolver):
         if actor['role']!='Super_Admin':
             raise HTTPException(403,'Super Admin required')
         try:
+            ensure_schema(conn)
             rows=conn.execute('SELECT id,branch_name,branch_type,location FROM branches WHERE is_active=TRUE ORDER BY id').fetchall()
             conn.commit()
             return {'branches':[{'id':int(r[0]),'branch_name':r[1],'branch_type':r[2] or '',
                                  'location':r[3] or ''} for r in rows]}
         except Exception:
             conn.rollback();raise HTTPException(503,'Branch list unavailable') from None
+
+    @app.post('/admin/devices/reserve')
+    def reserve_device(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Reserve a branch/device number before issuing its one-time credential."""
+        if actor['role']!='Super_Admin':
+            raise HTTPException(403,'Super Admin required')
+        try:
+            device=str(uuid.UUID(str(body.get('device_id'))))
+            branch=int(body.get('branch_id'))
+            number=str(body.get('device_number') or '').strip()
+            if not 1<=branch<=2**31-1 or not number.isascii() or not number.isdecimal() or not 1<=int(number)<=999999999:
+                raise ValueError
+            number=int(number)
+            name=str(body.get('device_name') or '').strip()
+            if name and len(name)>80:raise ValueError
+        except (ValueError,TypeError,AttributeError):
+            raise HTTPException(400,'Invalid device reservation') from None
+        try:
+            ensure_schema(conn)
+            if not conn.execute('SELECT id FROM branches WHERE id=%s AND is_active=TRUE',(branch,)).fetchone():
+                raise HTTPException(409,'Target branch is unavailable')
+            existing=conn.execute('''SELECT branch_id,device_number,token_hash,is_active FROM branch_devices
+                WHERE device_id=%s FOR UPDATE''',(device,)).fetchone()
+            if existing:
+                same=(int(existing[0])==branch and int(existing[1])==number and bool(existing[3]))
+                if not same or existing[2]:raise HTTPException(409,'Device identity is already reserved or enrolled')
+                conn.commit()
+                return {'device_id':device,'branch_id':branch,'device_number':str(number),'reserved':True,'duplicate':True}
+            conn.execute('''INSERT INTO branch_devices(device_id,branch_id,device_number,device_name,token_hash,is_active)
+                VALUES(%s,%s,%s,%s,NULL,TRUE)''',(device,branch,number,name or None))
+            conn.commit()
+            return {'device_id':device,'branch_id':branch,'device_number':str(number),'reserved':True,'duplicate':False}
+        except HTTPException:
+            conn.rollback();raise
+        except Exception:
+            conn.rollback();raise HTTPException(409,'Device number is already reserved') from None
+
+    @app.post('/admin/devices/settlement-authority')
+    def grant_settlement_authority(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Grant one explicit branch settlement authority to a registered device."""
+        if actor['role']!='Super_Admin':raise HTTPException(403,'Super Admin required')
+        try:
+            branch=int(body.get('branch_id'));device=str(uuid.UUID(str(body.get('device_id'))))
+            if branch<=0:raise ValueError
+        except (ValueError,TypeError,AttributeError):raise HTTPException(400,'Invalid settlement authority scope') from None
+        try:
+            ensure_schema(conn)
+            from control_services import ensure_exception_settlement_schema
+            ensure_exception_settlement_schema(conn)
+            registered=conn.execute('''SELECT branch_id,is_active FROM branch_devices WHERE device_id=%s FOR UPDATE''',(device,)).fetchone()
+            if not registered or int(registered[0])!=branch or not bool(registered[1]):
+                raise HTTPException(409,'An active device registered to the branch is required')
+            existing=conn.execute('''SELECT device_id,authority_uuid,approved_by,approved_at,is_released
+                FROM branch_settlement_authorities WHERE branch_id=%s FOR UPDATE''',(branch,)).fetchone()
+            if existing and not bool(existing[4]):
+                if str(existing[0])!=device:raise HTTPException(409,'Release the existing branch authority first')
+                conn.commit()
+                return {'branch_id':branch,'device_id':device,'authority_uuid':str(existing[1]),'granted':True,'duplicate':True}
+            authority=str(uuid.uuid4())
+            if existing:
+                conn.execute('''UPDATE branch_settlement_authorities SET device_id=%s,authority_uuid=%s,
+                    approved_by=%s,approved_at=CURRENT_TIMESTAMP::text,is_released=0 WHERE branch_id=%s''',
+                    (device,authority,int(actor['id']),branch))
+            else:
+                conn.execute('''INSERT INTO branch_settlement_authorities
+                    (branch_id,device_id,authority_uuid,approved_by,approved_at,is_released)
+                    VALUES(%s,%s,%s,%s,CURRENT_TIMESTAMP::text,0)''',(branch,device,authority,int(actor['id'])))
+            conn.commit()
+            return {'branch_id':branch,'device_id':device,'authority_uuid':authority,'granted':True,'duplicate':False}
+        except HTTPException:
+            conn.rollback();raise
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Settlement authority could not be granted') from None
+
+    @app.post('/admin/devices/settlement-authority/release')
+    def release_settlement_authority(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Revoke only the authority version explicitly named by the administrator."""
+        if actor['role']!='Super_Admin':raise HTTPException(403,'Super Admin required')
+        try:
+            branch=int(body.get('branch_id'));device=str(uuid.UUID(str(body.get('device_id'))))
+            authority=str(uuid.UUID(str(body.get('authority_uuid'))))
+            if branch<=0:raise ValueError
+        except (ValueError,TypeError,AttributeError):raise HTTPException(400,'Invalid settlement authority release') from None
+        try:
+            ensure_schema(conn)
+            from control_services import ensure_exception_settlement_schema
+            ensure_exception_settlement_schema(conn)
+            row=conn.execute('''UPDATE branch_settlement_authorities SET is_released=1
+                WHERE branch_id=%s AND device_id=%s AND authority_uuid=%s AND is_released=0
+                RETURNING authority_uuid''',(branch,device,authority)).fetchone()
+            if not row:
+                current=conn.execute('''SELECT is_released FROM branch_settlement_authorities
+                    WHERE branch_id=%s AND device_id=%s AND authority_uuid=%s''',(branch,device,authority)).fetchone()
+                if not current:raise HTTPException(409,'Settlement authority changed; refresh before release')
+            conn.commit()
+            return {'branch_id':branch,'device_id':device,'authority_uuid':authority,'released':True,'duplicate':not bool(row)}
+        except HTTPException:
+            conn.rollback();raise
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Settlement authority could not be released') from None
+
+    @app.post('/admin/branch-reset/preview')
+    def branch_reset_preview(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor['role']!='Super_Admin':raise HTTPException(403,'Super Admin required')
+        try:
+            branch=int(body.get('branch_id'));choices=body.get('choices')
+            if branch<=0 or not isinstance(choices,list):raise ValueError
+        except (ValueError,TypeError,AttributeError):raise HTTPException(400,'Invalid branch reset preview') from None
+        try:
+            from views import branch_reset_service as service
+            service.ensure_schema(conn)
+            result=service.preview(conn,int(actor['id']),branch,choices)
+            conn.commit()
+            return result
+        except PermissionError:conn.rollback();raise HTTPException(403,'Super Admin required') from None
+        except ValueError:conn.rollback();raise HTTPException(409,'Branch reset preview could not prove a safe branch scope') from None
+        except Exception:conn.rollback();raise HTTPException(503,'Branch reset preview unavailable') from None
+
+    @app.post('/admin/branch-reset/execute')
+    def execute_branch_reset(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor['role']!='Super_Admin':raise HTTPException(403,'Super Admin required')
+        try:
+            branch=int(body.get('branch_id'));choices=body.get('choices')
+            fingerprint=str(body.get('fingerprint') or '');request_id=str(uuid.UUID(str(body.get('request_id'))))
+            confirmation=body.get('confirmation')
+            if (branch<=0 or not isinstance(choices,list) or len(fingerprint)!=64
+                    or any(ch not in '0123456789abcdef' for ch in fingerprint)
+                    or not isinstance(confirmation,str) or len(confirmation)>200):raise ValueError
+        except (ValueError,TypeError,AttributeError):raise HTTPException(400,'Invalid branch reset confirmation') from None
+        try:
+            from views import branch_reset_service as service
+            from control_services import write_audit_event
+            result=service.perform(conn,int(actor['id']),branch,choices,fingerprint,confirmation,
+                                   write_audit_event,request_id)
+            tenant=str(uuid.UUID(str(actor['tenant_id'])))
+            current=service.head(conn,branch)
+            if not current:raise ValueError('Branch reset head was not persisted')
+            conn.execute('''CREATE TABLE IF NOT EXISTS sherif_sync_branch_state(
+                tenant_id UUID NOT NULL,branch_id INTEGER NOT NULL,generation UUID NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),PRIMARY KEY(tenant_id,branch_id))''')
+            conn.execute('''INSERT INTO sherif_sync_branch_state(tenant_id,branch_id,generation)
+                VALUES(%s,%s,%s) ON CONFLICT(tenant_id,branch_id) DO UPDATE SET
+                generation=EXCLUDED.generation,updated_at=now()''',(tenant,branch,str(current['generation'])))
+            conn.commit()
+            return result
+        except PermissionError:conn.rollback();raise HTTPException(403,'Super Admin required') from None
+        except ValueError:conn.rollback();raise HTTPException(409,'Branch reset review changed or reset scope is unsafe') from None
+        except Exception:conn.rollback();raise HTTPException(503,'Branch reset was not committed; retry from a fresh preview') from None
+
+    @app.get('/admin/branch-reset/status/{branch_id}')
+    def branch_reset_status(branch_id: int, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor['role']!='Super_Admin':raise HTTPException(403,'Super Admin required')
+        try:
+            if branch_id<=0:raise ValueError
+            from views import branch_reset_service as service
+            service.ensure_schema(conn)
+            devices=service.status(conn,int(actor['id']),branch_id)
+            conn.commit()
+            return {'branch_id':branch_id,'devices':devices}
+        except PermissionError:conn.rollback();raise HTTPException(403,'Super Admin required') from None
+        except ValueError:conn.rollback();raise HTTPException(400,'Invalid branch') from None
+        except Exception:conn.rollback();raise HTTPException(503,'Branch reset status unavailable') from None
 
     @app.post('/admin/devices')
     def issue_registered_device(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
@@ -131,12 +303,13 @@ def install_admin_routes(app, connection_factory, actor_resolver):
             if not number.isascii() or not number.isdecimal() or not 1<=int(number)<=999999999:raise ValueError
             number=str(int(number))
             active=body.get('is_active',True)
-            if active is not True or not (body.get('resume_existing') is True or body.get('reconfigure') is True):raise ValueError
+            if active is not True or not (body.get('complete_registration') is True or body.get('resume_existing') is True or body.get('reconfigure') is True):raise ValueError
             name=str(body.get('device_name') or '').strip()
             if name and len(name)>80:raise ValueError
         except (ValueError,TypeError,AttributeError):
             raise HTTPException(400,'Invalid device registration completion') from None
         try:
+            ensure_schema(conn)
             conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS token_hash TEXT')
             conn.execute('ALTER TABLE branch_devices ADD COLUMN IF NOT EXISTS device_name TEXT')
             branch_row=conn.execute('SELECT id FROM branches WHERE id=%s AND is_active=TRUE',(branch,)).fetchone()
@@ -167,6 +340,7 @@ def install_admin_routes(app, connection_factory, actor_resolver):
 
     @app.get('/devices/registration-state')
     def device_registration_state(request: Request, conn=Depends(db_dep)):
+        ensure_schema(conn)
         from sherif_device_auth import authenticate_device
         raw_id=request.headers.get('x-device-id','')
         try:

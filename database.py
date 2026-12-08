@@ -675,17 +675,19 @@ def get_remote_connection():
 # امتدادات نقطة البيع وتقارير الوردية
 # ============================================================
 
-def ensure_pos_extensions_schema():
-    if os.name == "nt":
+def ensure_pos_extensions_schema(connection=None):
+    if connection is None and os.name == "nt":
         from offline_store import ensure_local_schema
         ensure_local_schema()
         return
 
     """تهيئة إضافات POS المطلوبة لتقارير الوردية وبيانات العملاء."""
-    conn = None
+    conn = connection
+    owns_connection = connection is None
     cursor = None
     try:
-        conn = get_remote_connection()
+        if conn is None:
+            conn = get_remote_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -694,6 +696,25 @@ def ensure_pos_extensions_schema():
             ADD COLUMN IF NOT EXISTS marketing_consent BOOLEAN DEFAULT FALSE
             """
         )
+        cursor.execute("ALTER TABLE branches ADD COLUMN IF NOT EXISTS location TEXT")
+        cursor.execute("ALTER TABLE branches ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE")
+        cursor.execute("""SELECT data_type FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name='branches' AND column_name='is_active'""")
+        branch_active_type = cursor.fetchone()
+        if branch_active_type and branch_active_type[0] != 'boolean':
+            cursor.execute("ALTER TABLE branches ALTER COLUMN is_active DROP DEFAULT")
+            cursor.execute("ALTER TABLE branches ALTER COLUMN is_active TYPE BOOLEAN USING is_active<>0")
+            cursor.execute("ALTER TABLE branches ALTER COLUMN is_active SET DEFAULT TRUE")
+        cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT")
+        cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS allowed_branches TEXT NOT NULL DEFAULT 'ALL'")
+        cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_permissions TEXT NOT NULL DEFAULT ''")
+        cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1")
+        cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS unit TEXT")
+        cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS image_path TEXT")
+        cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS scale_code TEXT")
+        cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS scale_price NUMERIC")
+        cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_pending INTEGER NOT NULL DEFAULT 0")
+        cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_error TEXT")
 
         cursor.execute(
             """
@@ -717,6 +738,47 @@ def ensure_pos_extensions_schema():
             ON supplier_payments(branch_id, created_at)
             """
         )
+
+        cursor.execute("""CREATE TABLE IF NOT EXISTS treasuries(
+            id BIGSERIAL PRIMARY KEY, treasury_name TEXT NOT NULL UNIQUE,
+            treasury_type TEXT NOT NULL DEFAULT 'branch', branch_id INTEGER,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS treasury_movements(
+            id BIGSERIAL PRIMARY KEY, treasury_id BIGINT NOT NULL REFERENCES treasuries(id) ON DELETE RESTRICT,
+            movement_type TEXT NOT NULL, amount NUMERIC NOT NULL, voucher_no TEXT, description TEXT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            branch_id INTEGER, payment_method TEXT, movement_date DATE, source_type TEXT, source_ref TEXT)""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS financial_vouchers(
+            id BIGSERIAL PRIMARY KEY, voucher_no TEXT UNIQUE NOT NULL, voucher_type TEXT NOT NULL,
+            party_type TEXT NOT NULL, party_id INTEGER, party_name TEXT NOT NULL, branch_id INTEGER,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, amount NUMERIC NOT NULL DEFAULT 0,
+            notes TEXT, treasury_id BIGINT REFERENCES treasuries(id) ON DELETE RESTRICT,
+            treasury_name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS shift_closures(
+            id BIGSERIAL PRIMARY KEY, branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+            shift_date DATE NOT NULL, shift_number INTEGER NOT NULL, gross_sales NUMERIC NOT NULL DEFAULT 0,
+            net_sales NUMERIC NOT NULL DEFAULT 0, cash_amount NUMERIC NOT NULL DEFAULT 0,
+            card_amount NUMERIC NOT NULL DEFAULT 0, transfer_amount NUMERIC NOT NULL DEFAULT 0,
+            credit_amount NUMERIC NOT NULL DEFAULT 0, other_amount NUMERIC NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'closed', closed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            closed_at TIMESTAMPTZ NOT NULL DEFAULT now(), notes TEXT, shift_uuid TEXT, device_id TEXT,
+            UNIQUE(branch_id,shift_date,shift_number))""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS shift_settlement_adjustments(
+            id BIGSERIAL PRIMARY KEY, closure_id BIGINT REFERENCES shift_closures(id) ON DELETE RESTRICT,
+            branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE RESTRICT, shift_date DATE NOT NULL,
+            shift_number INTEGER, cash_amount NUMERIC NOT NULL DEFAULT 0, card_amount NUMERIC NOT NULL DEFAULT 0,
+            transfer_amount NUMERIC NOT NULL DEFAULT 0, credit_amount NUMERIC NOT NULL DEFAULT 0,
+            other_amount NUMERIC NOT NULL DEFAULT 0, reason TEXT, created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS user_branch_permissions(
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+            permission_key TEXT NOT NULL, granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(user_id,branch_id,permission_key))""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_treasury_movements_branch_date ON treasury_movements(branch_id,created_at)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_financial_vouchers_branch_date ON financial_vouchers(branch_id,created_at)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_shift_closures_branch_date ON shift_closures(branch_id,shift_date,shift_number)")
+        ensure_governance_schema(conn)
         conn.commit()
     except Exception:
         if conn:
@@ -728,7 +790,7 @@ def ensure_pos_extensions_schema():
                 cursor.close()
             except Exception:
                 pass
-        if conn:
+        if conn and owns_connection:
             conn.close()
 
 
@@ -736,8 +798,8 @@ def ensure_pos_extensions_schema():
 # ضمان جداول الموارد البشرية HR
 # ============================================================
 
-def ensure_hr_schema():
-    if os.name == "nt":
+def ensure_hr_schema(connection=None):
+    if connection is None and os.name == "nt":
         from offline_store import ensure_local_schema
         ensure_local_schema()
         return
@@ -746,11 +808,13 @@ def ensure_hr_schema():
     ينشئ/يضمن جداول HR بشكل مستقل عن initialize_database().
     آمن للاستدعاء عند كل فتح لشاشة الموظفين.
     """
-    conn = None
+    conn = connection
+    owns_connection = connection is None
     cursor = None
 
     try:
-        conn = get_remote_connection()
+        if conn is None:
+            conn = get_remote_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -832,7 +896,7 @@ def ensure_hr_schema():
                 cursor.close()
             except Exception:
                 pass
-        if conn:
+        if conn and owns_connection:
             conn.close()
 
 
