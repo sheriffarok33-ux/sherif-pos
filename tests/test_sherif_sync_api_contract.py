@@ -200,6 +200,91 @@ class ItemComparisonRouteTests(unittest.TestCase):
         self.assertIsNone(connection.item_query)
 
 
+class _TransferReceiptConnection:
+    def __init__(self, generation, status="بانتظار تأكيد الكاشير", to_branch=7):
+        self.generation = generation
+        self.transfer = [501, to_branch, status, None]
+        self.commits = 0
+        self.rollbacks = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ", "create unique")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("select generation from sherif_sync_branch_state"):
+            return _CompareCursor([(self.generation,)] if params[1] == 7 else [])
+        if q.startswith("select id,to_branch_id,status,received_by from transfer_logs"):
+            return _CompareCursor([tuple(self.transfer)] if params == (501,) else [])
+        if q.startswith("update transfer_logs set status="):
+            status, receiver, transfer_id, branch_id, expected = params
+            if self.transfer[0] == transfer_id and self.transfer[1] == branch_id and self.transfer[2] == expected:
+                self.transfer[2], self.transfer[3] = status, receiver
+                return _CompareCursor([(transfer_id, branch_id, status)])
+            return _CompareCursor()
+        raise AssertionError("Unexpected SQL in transfer receipt test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        pass
+
+
+class TransferReceiptRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "username": "cashier", "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/transfer-receipt"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_receipt_is_branch_scoped_and_idempotent(self):
+        generation = str(uuid.uuid4())
+        connection = _TransferReceiptConnection(generation)
+        route = self._route(connection)
+        actor = {"id": 12, "username": "cashier", "role": "Cashier", "branch_id": 7}
+        body = {"transfer_id": 501, "branch_id": 7, "sync_generation": generation}
+        first = route(body, actor, connection)
+        second = route(body, actor, connection)
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(first["status"], "مكتملة ومستلمة بواسطة الكاشير: cashier")
+        self.assertEqual(connection.commits, 3)  # One schema initialization, then one commit per receipt response.
+
+    def test_receipt_rejects_branch_and_generation_mismatch(self):
+        generation = str(uuid.uuid4())
+        connection = _TransferReceiptConnection(generation)
+        route = self._route(connection)
+        actor = {"id": 12, "username": "cashier", "role": "Cashier", "branch_id": 7}
+        with self.assertRaises(_HTTPException) as branch_error:
+            route({"transfer_id": 501, "branch_id": 8, "sync_generation": generation}, actor, connection)
+        self.assertEqual(branch_error.exception.status_code, 403)
+        with self.assertRaises(_HTTPException) as generation_error:
+            route({"transfer_id": 501, "branch_id": 7, "sync_generation": str(uuid.uuid4())}, actor, connection)
+        self.assertEqual(generation_error.exception.status_code, 409)
+        self.assertEqual(connection.transfer[2], "بانتظار تأكيد الكاشير")
+
+
 class InvoiceContractTests(unittest.TestCase):
     def setUp(self):
         self.body = {

@@ -274,6 +274,56 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             conn.rollback()
             raise HTTPException(503, "Item comparison unavailable") from None
 
+    @app.post("/sync/transfer-receipt")
+    def receive_transfer_receipt(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Acknowledge one transfer receipt once, for the authenticated destination branch."""
+        try:
+            transfer_id = _positive_int(body.get("transfer_id"), "transfer")
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            generation = str(uuid.UUID(str(body.get("sync_generation"))))
+        except (SyncPayloadError, ValueError, TypeError, AttributeError):
+            raise HTTPException(400, "Invalid transfer receipt") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        tenant = tenant_id()
+        ensure_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            state = conn.execute("""SELECT generation FROM sherif_sync_branch_state
+                WHERE tenant_id=%s AND branch_id=%s FOR SHARE""", (tenant, branch_id)).fetchone()
+            if not state or str(state[0]) != generation:
+                raise HTTPException(409, "Branch generation mismatch")
+            transfer = conn.execute("""SELECT id,to_branch_id,status,received_by
+                FROM transfer_logs WHERE id=%s FOR UPDATE""", (transfer_id,)).fetchone()
+            if not transfer:
+                raise HTTPException(404, "Transfer not found")
+            if int(transfer[1]) != branch_id:
+                raise HTTPException(403, "Transfer belongs to another branch")
+            current_status = str(transfer[2] or "")
+            if current_status.startswith("مكتملة ومستلمة بواسطة الكاشير:"):
+                conn.commit()
+                return {"transfer_id": transfer_id, "branch_id": branch_id,
+                        "status": current_status, "duplicate": True}
+            if current_status != "بانتظار تأكيد الكاشير":
+                raise HTTPException(409, "Transfer is not awaiting receipt")
+            receiver = str(actor.get("username") or actor["id"])[:120]
+            receipt_status = "مكتملة ومستلمة بواسطة الكاشير: " + receiver
+            updated = conn.execute("""UPDATE transfer_logs SET status=%s,received_by=%s
+                WHERE id=%s AND to_branch_id=%s AND status=%s
+                RETURNING id,to_branch_id,status""",
+                (receipt_status, receiver, transfer_id, branch_id, "بانتظار تأكيد الكاشير")).fetchone()
+            if not updated:
+                raise HTTPException(409, "Transfer state changed")
+            conn.commit()
+            return {"transfer_id": int(updated[0]), "branch_id": int(updated[1]),
+                    "status": str(updated[2]), "duplicate": False}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Transfer receipt unavailable") from None
+
     @app.post("/sync/invoice-reconcile")
     def reconcile(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
         ensure_schema(conn)
