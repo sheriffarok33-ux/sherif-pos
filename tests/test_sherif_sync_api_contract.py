@@ -455,6 +455,76 @@ class InvoiceReceiptCheckRouteTests(unittest.TestCase):
         self.assertIsNone(connection.query_params)
 
 
+class _ShiftSummaryConnection:
+    def __init__(self):
+        self.summary_params = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ", "create unique")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("select count(*),coalesce(sum(invoice_count),0), coalesce(sum(invoice_total),0) from sherif_sync_shift_receipts"):
+            self.summary_params = params
+            return _CompareCursor([(2, 5, 83.75)])
+        raise AssertionError("Unexpected SQL in shift summary test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class ShiftSummaryRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/shift-summary"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_summary_is_confirmed_only_and_branch_date_scoped(self):
+        connection = _ShiftSummaryConnection()
+        result = self._route(connection)(7, "2026-12-08", {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(result, {"branch_id": 7, "shift_date": "2026-12-08", "shift_count": 2,
+                                  "invoice_count": 5, "net_sales": "83.75", "invoices_total": "83.75",
+                                  "confirmed_only": True})
+        self.assertEqual(connection.summary_params, (str(uuid.UUID(int=1)), 7, "2026-12-08"))
+        self.assertEqual(connection.commits, 2)
+
+    def test_summary_rejects_another_branch_and_invalid_date(self):
+        connection = _ShiftSummaryConnection()
+        route = self._route(connection)
+        with self.assertRaises(_HTTPException) as branch_error:
+            route(8, "2026-12-08", {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(branch_error.exception.status_code, 403)
+        with self.assertRaises(_HTTPException) as date_error:
+            route(7, "not-a-date", {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(date_error.exception.status_code, 400)
+        self.assertIsNone(connection.summary_params)
+
+
 class InvoiceContractTests(unittest.TestCase):
     def setUp(self):
         self.body = {

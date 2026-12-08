@@ -462,6 +462,38 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             conn.rollback()
             raise HTTPException(503, "Shift close unavailable") from None
 
+    @app.get("/sync/shift-summary")
+    def read_shift_summary(branch_id: int, shift_date: str, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Read totals only from confirmed shift receipts; never infer unclosed sales."""
+        try:
+            branch_id = _positive_int(branch_id, "branch")
+            from datetime import date
+            selected_date = date.fromisoformat(str(shift_date))
+        except (SyncPayloadError, ValueError, TypeError):
+            raise HTTPException(400, "Invalid shift summary request") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        tenant = tenant_id()
+        ensure_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            row = conn.execute("""SELECT COUNT(*),COALESCE(SUM(invoice_count),0),
+                    COALESCE(SUM(invoice_total),0)
+                FROM sherif_sync_shift_receipts WHERE tenant_id=%s AND branch_id=%s AND shift_date=%s""",
+                (tenant, branch_id, selected_date.isoformat())).fetchone()
+            shift_count, invoice_count, total = int(row[0]), int(row[1]), Decimal(str(row[2] or 0))
+            conn.commit()
+            return {"branch_id": branch_id, "shift_date": selected_date.isoformat(),
+                    "shift_count": shift_count, "invoice_count": invoice_count,
+                    "net_sales": str(total), "invoices_total": str(total),
+                    "confirmed_only": True}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Central shift summary unavailable") from None
+
     @app.post("/sync/invoice-reconcile")
     def reconcile(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
         ensure_schema(conn)
