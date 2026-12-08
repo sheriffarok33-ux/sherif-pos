@@ -384,6 +384,77 @@ class ShiftCloseRouteTests(unittest.TestCase):
         self.assertIsNone(connection.receipt)
 
 
+class _ReceiptCheckConnection:
+    def __init__(self, found_identity):
+        self.found_identity = found_identity
+        self.query_params = None
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        q = " ".join(sql.lower().split())
+        if "to_regclass('invoices')" in q:
+            return _CompareCursor([("invoices",)])
+        if q.startswith(("create ", "alter ", "create unique")):
+            return _CompareCursor()
+        if q.startswith("select id,branch_name,branch_type,location,is_active from branches"):
+            return _CompareCursor([(7, "Test", "Branch", "", True)] if params == (7,) else [])
+        if q.startswith("select r.offline_uuid,r.remote_invoice_id,r.invoice_number,r.total_amount from sherif_sync_invoice_receipts"):
+            self.query_params = params
+            return _CompareCursor([(self.found_identity, 901, "INV-901", 12.5)] if self.found_identity in params[2] else [])
+        raise AssertionError("Unexpected SQL in receipt check test: " + q)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class InvoiceReceiptCheckRouteTests(unittest.TestCase):
+    def _route(self, connection):
+        from sherif_sync_api import install_sync_routes
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.Depends = lambda dependency: dependency
+        fake_fastapi.HTTPException = _HTTPException
+        fake_fastapi.Request = type("Request", (), {})
+        previous = sys.modules.get("fastapi")
+        sys.modules["fastapi"] = fake_fastapi
+        try:
+            app = _FakeApp()
+            install_sync_routes(app, lambda: connection,
+                                lambda _request: {"id": 12, "role": "Cashier", "branch_id": "7"},
+                                lambda: str(uuid.UUID(int=1)))
+            return app.routes["/sync/receipts/check"]
+        finally:
+            if previous is None:
+                sys.modules.pop("fastapi", None)
+            else:
+                sys.modules["fastapi"] = previous
+
+    def test_read_only_check_returns_confirmed_and_missing_identities(self):
+        found, missing = str(uuid.uuid4()), str(uuid.uuid4())
+        connection = _ReceiptCheckConnection(found)
+        result = self._route(connection)({"branch_id": 7, "offline_uuids": [found, missing, "legacy-identity-12345"]},
+                                         {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(set(result["receipts"]), {found})
+        self.assertTrue(result["receipts"][found]["confirmed"])
+        self.assertEqual(result["missing"], ["legacy-identity-12345", missing])
+        self.assertIs(result["read_only"], True)
+        self.assertEqual(connection.commits, 2)  # Schema initialization and read transaction.
+
+    def test_receipt_check_rejects_another_branch(self):
+        identity = str(uuid.uuid4())
+        connection = _ReceiptCheckConnection(identity)
+        with self.assertRaises(_HTTPException) as caught:
+            self._route(connection)({"branch_id": 8, "offline_uuids": [identity]},
+                                    {"id": 12, "role": "Cashier", "branch_id": 7}, connection)
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertIsNone(connection.query_params)
+
+
 class InvoiceContractTests(unittest.TestCase):
     def setUp(self):
         self.body = {

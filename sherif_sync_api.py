@@ -281,6 +281,57 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             conn.rollback()
             raise HTTPException(503, "Item comparison unavailable") from None
 
+    @app.post("/sync/receipts/check")
+    def check_invoice_receipts(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Read-only recovery proof for invoices previously accepted by this tenant."""
+        try:
+            branch_id = _positive_int(body.get("branch_id"), "branch")
+            requested = body.get("offline_uuids")
+            if not isinstance(requested, list) or len(requested) > 500 or any(
+                    not isinstance(value, str) or not 16 <= len(value) <= 80 for value in requested):
+                raise SyncPayloadError("Invalid receipt identities")
+            if len(set(requested)) != len(requested):
+                raise SyncPayloadError("Duplicate receipt identity")
+        except (SyncPayloadError, TypeError):
+            raise HTTPException(400, "Invalid receipt check") from None
+        if branch_id != actor["branch_id"]:
+            raise HTTPException(403, "Branch access denied")
+        valid = {}
+        missing = []
+        for value in requested:
+            try:
+                valid[value] = str(uuid.UUID(value))
+            except (ValueError, TypeError, AttributeError):
+                missing.append(value)
+        tenant = tenant_id()
+        original_by_uuid = {normalized: original for original, normalized in valid.items()}
+        ensure_schema(conn)
+        try:
+            require_branch(conn, branch_id)
+            receipts = {}
+            if valid:
+                cursor = conn.execute("""SELECT r.offline_uuid,r.remote_invoice_id,r.invoice_number,r.total_amount
+                    FROM sherif_sync_invoice_receipts r JOIN invoices i
+                      ON i.id=r.remote_invoice_id AND i.branch_id=r.branch_id
+                     AND i.offline_uuid=r.offline_uuid
+                    WHERE r.tenant_id=%s AND r.branch_id=%s AND r.offline_uuid=ANY(%s::uuid[])
+                      AND i.invoice_number=COALESCE(r.invoice_number,'')
+                      AND abs(i.total_amount::numeric-r.total_amount)<=0.001
+                    ORDER BY r.offline_uuid""", (tenant, branch_id, list(valid.values())))
+                for identity, remote_id, number, total in cursor.fetchall():
+                    receipts[original_by_uuid[str(identity)]] = {"confirmed": True, "remote_invoice_id": int(remote_id),
+                                                                 "invoice_number": number or "", "total_amount": total}
+            resolved = set(receipts)
+            missing.extend(original for original, normalized in valid.items() if normalized not in resolved)
+            conn.commit()
+            return {"branch_id": branch_id, "receipts": receipts, "missing": missing, "read_only": True}
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Invoice receipt check unavailable") from None
+
     @app.post("/sync/transfer-receipt")
     def receive_transfer_receipt(body: dict, actor=Depends(actor_dep), conn=Depends(db_dep)):
         """Acknowledge one transfer receipt once, for the authenticated destination branch."""
