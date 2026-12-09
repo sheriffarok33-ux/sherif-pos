@@ -131,6 +131,8 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
     erp_schema_ready = False
     history_schema_lock = threading.Lock()
     history_schema_ready = False
+    correction_schema_lock = threading.Lock()
+    correction_schema_ready = False
 
     def db_dep():
         conn = connection_factory()
@@ -277,6 +279,22 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             except Exception:
                 conn.rollback()
                 raise HTTPException(503, "Device history schema unavailable") from None
+
+    def ensure_correction_schema(conn):
+        nonlocal correction_schema_ready
+        if correction_schema_ready:
+            return
+        with correction_schema_lock:
+            if correction_schema_ready:
+                return
+            try:
+                from sherif_document_corrections import ensure_schema as install_correction_schema
+                install_correction_schema(conn)
+                conn.commit()
+                correction_schema_ready = True
+            except Exception:
+                conn.rollback()
+                raise HTTPException(503, "Document correction schema unavailable") from None
 
     def _dict_rows(cursor, rows):
         names = [getattr(column, "name", column[0]) for column in cursor.description]
@@ -526,6 +544,7 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             raise HTTPException(403, "Enrolled device credential required") from None
         ensure_schema(conn)
         ensure_history_schema(conn)
+        ensure_correction_schema(conn)
         try:
             if type(after) is not int or after < 0:
                 raise HTTPException(400, "Invalid cancellation cursor")
@@ -577,6 +596,99 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         except Exception:
             conn.rollback()
             raise HTTPException(503, "Cancellation receipt unavailable") from None
+
+    @app.get("/documents/corrections/preview")
+    def document_correction_preview(request: Request, kind: str, branch_id: int, number: str,
+                                    actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor.get('role') not in {'Super_Admin','Admin','Manager'}:
+            raise HTTPException(403,'Manager approval required')
+        if branch_id!=actor['branch_id']:
+            raise HTTPException(403,'Branch access denied')
+        from sherif_device_auth import authenticate_device
+        try: authenticate_device(conn,request.headers,branch_id)
+        except ValueError: raise HTTPException(403,'Enrolled device credential required') from None
+        ensure_correction_schema(conn)
+        try:
+            from sherif_document_corrections import preview
+            result=preview(conn,tenant_id(),actor['id'],kind,branch_id,number)
+            conn.commit()
+            return result
+        except PermissionError:
+            conn.rollback();raise HTTPException(403,'Correction access denied') from None
+        except ValueError:
+            conn.rollback();raise HTTPException(409,'Source document cannot be safely corrected') from None
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Document correction preview unavailable') from None
+
+    @app.post("/documents/corrections/apply")
+    def apply_document_correction(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor.get('role') not in {'Super_Admin','Admin','Manager'}:
+            raise HTTPException(403,'Manager approval required')
+        try:
+            branch=_positive_int(body.get('branch_id'),'branch')
+            generation=str(uuid.UUID(str(body.get('sync_generation'))))
+            payload_device=str(uuid.UUID(str(body.get('device_id'))))
+        except (SyncPayloadError,ValueError,TypeError,AttributeError):
+            raise HTTPException(400,'Invalid document correction') from None
+        if branch!=actor['branch_id']:raise HTTPException(403,'Branch access denied')
+        from sherif_device_auth import authenticate_device
+        try:device=authenticate_device(conn,request.headers,branch)
+        except ValueError:raise HTTPException(403,'Enrolled device credential required') from None
+        if device['device_id']!=payload_device:raise HTTPException(403,'Correction device identity mismatch')
+        ensure_schema(conn);ensure_reset_schema(conn);ensure_correction_schema(conn)
+        try:
+            conn.execute('BEGIN')
+            from views.branch_reset_service import check_upload_generation
+            check_upload_generation(conn,branch,generation)
+            state=conn.execute('SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s FOR SHARE',(tenant_id(),branch)).fetchone()
+            if not state or str(state[0])!=generation:raise HTTPException(409,'Branch generation mismatch')
+            from sherif_document_corrections import apply
+            result=apply(conn,tenant_id(),actor,body)
+            conn.commit()
+            return result
+        except HTTPException:
+            conn.rollback();raise
+        except PermissionError:
+            conn.rollback();raise HTTPException(403,'Correction approval or scope is invalid') from None
+        except ValueError:
+            conn.rollback();raise HTTPException(409,'Correction conflicts with current stock or source document') from None
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Correction was not committed; retry with the same identity') from None
+
+    @app.post("/documents/corrections/cancel-pending")
+    def cancel_pending_document_correction(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):
+        if actor.get('role') not in {'Super_Admin','Admin','Manager'}:
+            raise HTTPException(403,'Manager approval required')
+        try:
+            branch=_positive_int(body.get('branch_id'),'branch')
+            generation=str(uuid.UUID(str(body.get('sync_generation'))))
+            payload_device=str(uuid.UUID(str(body.get('device_id'))))
+        except (SyncPayloadError,ValueError,TypeError,AttributeError):
+            raise HTTPException(400,'Invalid correction cancellation') from None
+        if branch!=actor['branch_id']:raise HTTPException(403,'Branch access denied')
+        from sherif_device_auth import authenticate_device
+        try:device=authenticate_device(conn,request.headers,branch)
+        except ValueError:raise HTTPException(403,'Enrolled device credential required') from None
+        if device['device_id']!=payload_device:raise HTTPException(403,'Correction device identity mismatch')
+        ensure_schema(conn);ensure_reset_schema(conn);ensure_correction_schema(conn)
+        try:
+            conn.execute('BEGIN')
+            from views.branch_reset_service import check_upload_generation
+            check_upload_generation(conn,branch,generation)
+            state=conn.execute('SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s FOR SHARE',(tenant_id(),branch)).fetchone()
+            if not state or str(state[0])!=generation:raise HTTPException(409,'Branch generation mismatch')
+            from sherif_document_corrections import cancel_pending
+            result=cancel_pending(conn,tenant_id(),actor,body)
+            conn.commit()
+            return result
+        except HTTPException:
+            conn.rollback();raise
+        except PermissionError:
+            conn.rollback();raise HTTPException(403,'Correction cancellation scope is invalid') from None
+        except ValueError:
+            conn.rollback();raise HTTPException(409,'Correction cannot be cancelled or request conflicts') from None
+        except Exception:
+            conn.rollback();raise HTTPException(503,'Correction cancellation unavailable') from None
 
     @app.post("/sync/device-heartbeat")
     def device_heartbeat(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):

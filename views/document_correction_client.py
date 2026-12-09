@@ -34,10 +34,21 @@ def cancel_local_pending(conn,transaction_uuid):
 
 
 def transfer_correction_counts(conn,ids):
-    raw=getattr(conn,'_conn',conn);counts={}
+    raw=getattr(conn,'_conn',conn);counts={};local_ids={int(x) for x in ids}
+    if not local_ids:return counts
+    relevant=[];remote_ids=set()
     for row in raw.execute("SELECT value FROM local_meta WHERE key LIKE 'document_correction_receipt:%'").fetchall():
         ack=json.loads(row[0])
         if ack.get('kind')=='transfer' and not ack.get('cancelled'):
-            remote=int(ack['original_transfer_id']);mapped=raw.execute("SELECT local_id FROM erp_id_map WHERE table_name='transfer_logs' AND remote_id=?",(remote,)).fetchone();local=int(mapped[0]) if mapped else remote
-            if local in ids:counts[local]=counts.get(local,0)+1
+            try:remote=int(ack['original_transfer_id'])
+            except (KeyError,TypeError,ValueError):continue
+            relevant.append(remote);remote_ids.add(remote)
+    if not remote_ids:return counts
+    marks=','.join('?' for _ in remote_ids)
+    mapped={int(row[1]):int(row[0]) for row in raw.execute(
+        "SELECT local_id,remote_id FROM erp_id_map WHERE table_name='transfer_logs' AND remote_id IN ("+marks+")",
+        tuple(sorted(remote_ids))).fetchall()}
+    for remote in relevant:
+        local=mapped.get(remote,remote)
+        if local in local_ids:counts[local]=counts.get(local,0)+1
     return counts

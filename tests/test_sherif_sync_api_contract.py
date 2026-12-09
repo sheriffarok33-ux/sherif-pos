@@ -1142,6 +1142,8 @@ class InvoiceContractTests(unittest.TestCase):
                              "/sync/settlement-authority", "/sync/exception-settlement", "/sync/exception-targets",
                              "/sync/branch-resets", "/sync/branch-reset-ack",
                              "/device-history/cancellations", "/device-history/received",
+                             "/documents/corrections/preview", "/documents/corrections/apply",
+                             "/documents/corrections/cancel-pending",
                              "/admin/branch-reset/preview", "/admin/branch-reset/execute",
                              "/sync/erp", "/sync/erp-receipts/check"}.issubset(service.app.routes))
         finally:
@@ -1164,6 +1166,67 @@ class ERPOutboxContractTests(unittest.TestCase):
         self.assertIn("expenses",ERP_TABLES)
         self.assertNotIn("users",ERP_TABLES)
         self.assertNotIn("sql",ERP_TABLES)
+
+
+class DocumentCorrectionReceiptTests(unittest.TestCase):
+    def setUp(self):
+        import sqlite3
+        self.conn=sqlite3.connect(":memory:")
+        self.conn.row_factory=sqlite3.Row
+        self.conn.executescript("""
+            CREATE TABLE local_meta(key TEXT PRIMARY KEY,value TEXT);
+            CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,branch_id INTEGER,user_id INTEGER,customer_name TEXT,customer_phone TEXT,total_amount REAL,payment_method TEXT,notes TEXT,shift_status TEXT,created_at TEXT,sold_at TEXT,offline_uuid TEXT UNIQUE,sync_status TEXT,remote_invoice_id INTEGER,source_device_id TEXT,invoice_number TEXT,shift_uuid TEXT);
+            CREATE TABLE items(id INTEGER PRIMARY KEY,branch_id INTEGER,item_code TEXT,item_name TEXT,quantity REAL,avg_cost REAL);
+            CREATE TABLE erp_id_map(table_name TEXT,local_id INTEGER,remote_id INTEGER,PRIMARY KEY(table_name,local_id),UNIQUE(table_name,remote_id));
+            CREATE TABLE stock_adjustments(id INTEGER PRIMARY KEY,branch_id INTEGER,item_id INTEGER,item_name TEXT,quantity REAL,adjustment_type TEXT,loss_or_gain_value REAL,notes TEXT);
+            CREATE TABLE inventory_batches(id INTEGER PRIMARY KEY,item_id INTEGER,branch_id INTEGER,quantity REAL,remaining_quantity REAL,expiry_date TEXT,unit_cost REAL,source_type TEXT);
+            CREATE TABLE treasuries(id INTEGER PRIMARY KEY,treasury_type TEXT,treasury_name TEXT,branch_id INTEGER,is_active INTEGER);
+            CREATE TABLE treasury_movements(id INTEGER PRIMARY KEY,treasury_id INTEGER,movement_type TEXT,amount REAL,voucher_no TEXT,description TEXT,user_id INTEGER,branch_id INTEGER,payment_method TEXT,movement_date TEXT,source_type TEXT,source_ref TEXT);
+        """)
+        self.conn.execute("INSERT INTO invoices(branch_id,invoice_number,total_amount,offline_uuid) VALUES(7,'S-1',100,'orig-u')")
+        self.conn.execute("INSERT INTO items VALUES(3,7,'A1','Item A',8,2.5)")
+        self.conn.execute("INSERT INTO erp_id_map VALUES('items',3,31)")
+        self.conn.execute("INSERT INTO treasuries VALUES(5,'branch','Cash',7,1)")
+        self.conn.execute("INSERT INTO erp_id_map VALUES('treasuries',5,90)")
+
+    def tearDown(self):
+        self.conn.close()
+
+    @staticmethod
+    def _record(n,quantity,refund):
+        credit_uuid=f"credit-{n}"; correction_uuid=f"correction-{n}"
+        notes={"_administrative_reversal":True,"reversal_of_uuid":"orig-u","correction_uuid":correction_uuid,
+               "refund_treasury_id":90,"refund_treasury_name":"Cash","refund_treasury_type":"branch",
+               "refund_amount":refund,"items":[{"id":31,"code":"A1","name":"Item A","qty":-quantity,
+               "price":5,"total":-refund,"unit_cost":2.5}]}
+        return {"offline_uuid":"orig-u","invoice_id":1,"invoice_number":"S-1","original_total":"100",
+                "credit_invoice_id":10+n,"credit_uuid":credit_uuid,"correction_uuid":correction_uuid,
+                "credit":{"branch_id":7,"source_device_id":"dev","notes":json.dumps(notes),"total_amount":-refund,
+                "user_id":1,"customer_name":"","customer_phone":"","payment_method":"كاش","shift_status":"Z_Closed",
+                "created_at":"2026-12-09","sold_at":"2026-12-09","invoice_number":f"R-{n}","shift_uuid":None}}
+
+    def test_multiple_partial_returns_apply_stock_and_treasury_once_per_credit(self):
+        from views.invoice_cancellation_client import apply_page
+        page={"device_id":"dev","branch_id":7,"generation":"g1",
+              "records":[self._record(1,1,5),self._record(2,2,10)],"next_after":12}
+        self.assertEqual(apply_page(self.conn,page,"dev",7,"g1"),{"applied":2,"deferred":0})
+        self.assertEqual(self.conn.execute("SELECT quantity FROM items WHERE id=3").fetchone()[0],11)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*),SUM(amount) FROM treasury_movements").fetchone()[0],2)
+        self.assertEqual(self.conn.execute("SELECT SUM(amount) FROM treasury_movements").fetchone()[0],-15)
+        self.assertEqual(apply_page(self.conn,page,"dev",7,"g1"),{"applied":0,"deferred":0})
+        self.assertEqual(self.conn.execute("SELECT quantity FROM items WHERE id=3").fetchone()[0],11)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM treasury_movements").fetchone()[0],2)
+
+    def test_unmapped_return_item_is_deferred_without_partial_write(self):
+        from views.invoice_cancellation_client import apply_page
+        record=self._record(3,1,5)
+        details=json.loads(record["credit"]["notes"]);details["items"][0]["id"]=9991;details["items"][0]["code"]="MISSING"
+        record["credit"]["notes"]=json.dumps(details)
+        page={"device_id":"dev","branch_id":7,"generation":"g1","records":[record],"next_after":13}
+        self.assertEqual(apply_page(self.conn,page,"dev",7,"g1"),{"applied":0,"deferred":1})
+        self.assertEqual(self.conn.execute("SELECT quantity FROM items WHERE id=3").fetchone()[0],8)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM treasury_movements").fetchone()[0],0)
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM invoices WHERE offline_uuid='credit-3'").fetchone())
 
 
 if __name__ == "__main__":

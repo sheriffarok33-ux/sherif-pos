@@ -91,6 +91,7 @@ def show_page(kind):
         st.dataframe([{'الصنف':x['name'],'الكمية الأصلية':x['quantity'],'المتبقي':x['remaining'],'سعر الفاتورة':x['price']} for x in view['items']],hide_index=True,use_container_width=True)
         mode='return'
         if kind=='transfer':mode=st.selectbox('العملية',['return','correct','cancel'],format_func=lambda x:{'return':'مرتجع كامل أو جزئي','correct':'تصحيح كميات أو أصناف','cancel':'إلغاء المتبقي بالكامل'}[x],key='correction_mode')
+        else:mode=st.selectbox('العملية',['return','cancel'],format_func=lambda x:{'return':'مرتجع كامل أو جزئي','cancel':'إلغاء الفاتورة بالكامل'}[x],key='sale_correction_mode')
         full=st.checkbox('مرتجع كامل للمتبقي',key='correction_full_'+key) if mode=='return' else False
         quantities={};expiry={}
         for line in view['items']:
@@ -113,7 +114,8 @@ def show_page(kind):
         reason=st.text_input('سبب المرتجع أو التصحيح',key='correction_reason_'+key)
         verified=st.checkbox('راجعت المستند والكميات الفعلية واستلام أو نقل المرتجع ومصدر رد المبلغ',key='correction_verified_'+key)
         if local:st.info('يُحفظ الطلب أوفلاين دون صرف أو تعديل مخزون نهائي. يعتمد مرة واحدة بعد التحقق من السيرفر؛ لا تُسلّم مبلغًا قبل ظهور التأكيد.')
-        if st.button('حفظ طلب المرتجع' if local else 'اعتماد المرتجع أو التصحيح',type='primary',key='correction_submit_'+kind,disabled=not reason.strip() or not verified):
+        action_label='إلغاء طلب الفاتورة' if kind=='sale' and mode=='cancel' else ('حفظ طلب المرتجع' if local else 'اعتماد المرتجع أو التصحيح')
+        if st.button(action_label,type='primary',key='correction_submit_'+kind,disabled=not reason.strip() or not verified):
             ident=st.session_state.setdefault('correction_request_'+key,str(uuid.uuid4()))
             body=dict(transaction_uuid=ident,actor_id=uid,device_id=None,sync_generation=None,kind=kind,branch_id=branch,source_number=view['source_number'],source_fingerprint=view['source_fingerprint'],quantities=quantities,mode=mode,reason=reason.strip(),stock_verified=verified,treasury_id=treasury,expiry_dates=expiry,extra_items=extras)
             try:
@@ -159,7 +161,8 @@ def show_page(kind):
     else:
         c=get_db_connection()
         try:
-            history=c.execute('SELECT request_uuid,kind,source_id,actor_id,result_json,created_at FROM document_correction_requests WHERE branch_id=? ORDER BY created_at DESC LIMIT 30',(branch,)).fetchall()
+            from views.document_corrections import list_history
+            history=list_history(c,branch,30)
             if history:
                 st.subheader('سجل المستندات المرتبطة')
                 st.dataframe([{'رقم المستند':json.loads(r['result_json']).get('document_number','طلب ملغى'),'الأصل':json.loads(r['result_json']).get('source_number',r['source_id']),'المستخدم':r['actor_id'],'الوقت':str(r['created_at'])} for r in history],hide_index=True,use_container_width=True)
