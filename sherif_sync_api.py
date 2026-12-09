@@ -129,6 +129,8 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
     reset_schema_ready = False
     erp_schema_lock = threading.Lock()
     erp_schema_ready = False
+    history_schema_lock = threading.Lock()
+    history_schema_ready = False
 
     def db_dep():
         conn = connection_factory()
@@ -260,6 +262,21 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
             except Exception:
                 conn.rollback()
                 raise HTTPException(503, "ERP synchronization schema unavailable") from None
+
+    def ensure_history_schema(conn):
+        nonlocal history_schema_ready
+        if history_schema_ready:
+            return
+        with history_schema_lock:
+            if history_schema_ready:
+                return
+            try:
+                from sherif_device_history import ensure_schema as install_history_schema
+                install_history_schema(conn)
+                history_schema_ready = True
+            except Exception:
+                conn.rollback()
+                raise HTTPException(503, "Device history schema unavailable") from None
 
     def _dict_rows(cursor, rows):
         names = [getattr(column, "name", column[0]) for column in cursor.description]
@@ -496,6 +513,70 @@ def install_sync_routes(app, connection_factory, actor_resolver, tenant_resolver
         except Exception:
             conn.rollback()
             raise HTTPException(503, "Invoice receipt check unavailable") from None
+
+    @app.get("/device-history/cancellations")
+    def device_history_cancellations(request: Request, after: int = 0,
+                                     actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Deliver only reversal invoices for the authenticated source device."""
+        branch_id = actor["branch_id"]
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        ensure_schema(conn)
+        ensure_history_schema(conn)
+        try:
+            if type(after) is not int or after < 0:
+                raise HTTPException(400, "Invalid cancellation cursor")
+            require_branch(conn, branch_id)
+            state = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s",
+                                 (tenant_id(), branch_id)).fetchone()
+            if not state:
+                raise HTTPException(409, "Branch snapshot required")
+            from sherif_device_history import page_cancellations
+            result = page_cancellations(conn, tenant_id=tenant_id(), branch_id=branch_id,
+                device_id=device["device_id"], generation=str(state[0]), after=after)
+            return result
+        except HTTPException:
+            conn.rollback()
+            raise
+        except ValueError:
+            conn.rollback()
+            raise HTTPException(409, "Cancellation history could not be verified") from None
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Cancellation history unavailable") from None
+
+    @app.post("/device-history/received")
+    def acknowledge_device_history(body: dict, request: Request,
+                                   actor=Depends(actor_dep), conn=Depends(db_dep)):
+        """Idempotently confirm local receipt of a delivered reversal page."""
+        branch_id = actor["branch_id"]
+        from sherif_device_auth import authenticate_device
+        try:
+            device = authenticate_device(conn, request.headers, branch_id)
+        except ValueError:
+            raise HTTPException(403, "Enrolled device credential required") from None
+        ensure_schema(conn)
+        ensure_history_schema(conn)
+        try:
+            state = conn.execute("SELECT generation FROM sherif_sync_branch_state WHERE tenant_id=%s AND branch_id=%s",
+                                 (tenant_id(), branch_id)).fetchone()
+            if not state:
+                raise HTTPException(409, "Branch snapshot required")
+            from sherif_device_history import acknowledge_cancellations
+            return acknowledge_cancellations(conn, tenant_id=tenant_id(), branch_id=branch_id,
+                device_id=device["device_id"], generation=str(state[0]), body=body)
+        except HTTPException:
+            conn.rollback()
+            raise
+        except ValueError:
+            conn.rollback()
+            raise HTTPException(409, "Cancellation receipt conflicts with current device history") from None
+        except Exception:
+            conn.rollback()
+            raise HTTPException(503, "Cancellation receipt unavailable") from None
 
     @app.post("/sync/device-heartbeat")
     def device_heartbeat(body: dict, request: Request, actor=Depends(actor_dep), conn=Depends(db_dep)):

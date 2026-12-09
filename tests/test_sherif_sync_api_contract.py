@@ -1141,6 +1141,7 @@ class InvoiceContractTests(unittest.TestCase):
             self.assertTrue({"/sync/branch-snapshot", "/sync/offline-users", "/sync/invoice", "/sync/invoice-reconcile",
                              "/sync/settlement-authority", "/sync/exception-settlement", "/sync/exception-targets",
                              "/sync/branch-resets", "/sync/branch-reset-ack",
+                             "/device-history/cancellations", "/device-history/received",
                              "/admin/branch-reset/preview", "/admin/branch-reset/execute",
                              "/sync/erp", "/sync/erp-receipts/check"}.issubset(service.app.routes))
         finally:
