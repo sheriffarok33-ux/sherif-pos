@@ -1,8 +1,9 @@
-"""Owner-only SHERIF license issuer. Keep the signing key in D:\POS\_SIGNING."""
+r"""Owner-only SHERIF license issuer. Keep the signing key in D:\POS\_SIGNING."""
 import argparse, base64, json, os, uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT=Path(__file__).resolve().parents[1]
 KEY=ROOT/'_SIGNING'/'sherif_license_ed25519.pem'
@@ -17,7 +18,13 @@ def write_json(path,value):
     os.replace(tmp,path)
 def private_key():
     if not KEY.is_file():raise SystemExit('License signing key unavailable in protected _SIGNING directory.')
-    return serialization.load_pem_private_key(KEY.read_bytes(),password=None)
+    key=serialization.load_pem_private_key(KEY.read_bytes(),password=None)
+    if not isinstance(key,Ed25519PrivateKey):raise SystemExit('License signing key has an unsupported algorithm.')
+    expected=base64.b64decode(PUBLIC_KEY_B64,validate=True)
+    actual=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+    if not __import__('hmac').compare_digest(actual,expected):
+        raise SystemExit('License signing key does not match the client verifier.')
+    return key
 def sign(payload):
     return {'payload':payload,'signature':base64.urlsafe_b64encode(private_key().sign(canonical(payload))).decode().rstrip('=')}
 def registry():
@@ -41,6 +48,8 @@ def issue(args):
     write_json(REGISTRY,data)
     print('license_id='+lid);print('license_file='+str(out));print('private_key_output=withheld')
 def revoke(args):
+    out=Path(args.output).resolve()
+    if out.exists():raise SystemExit('Output file exists; refusing to overwrite.')
     data=registry();lid=str(uuid.UUID(args.license_id));row=data['licenses'].get(lid)
     if not row:raise SystemExit('Unknown license id.')
     row['state']='revoked';row['revoked_at']=datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00','Z')
@@ -48,8 +57,6 @@ def revoke(args):
     ids=sorted(k for k,v in data['licenses'].items() if v.get('state')=='revoked')
     now=datetime.now(timezone.utc).replace(microsecond=0)
     payload={'schema':1,'product':PRODUCT,'generated_at':now.isoformat().replace('+00:00','Z'),'expires_at':(now+timedelta(days=7)).isoformat().replace('+00:00','Z'),'revoked_license_ids':ids}
-    out=Path(args.output).resolve()
-    if out.exists():raise SystemExit('Output file exists; refusing to overwrite.')
     write_json(out,sign(payload));print('revocation_bundle='+str(out));print('revoked_count='+str(len(ids)));print('private_key_output=withheld')
 def operator_token(args):
     tenant=str(uuid.UUID(args.tenant_id));now=datetime.now(timezone.utc).replace(microsecond=0)
