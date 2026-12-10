@@ -32,26 +32,30 @@ def ensure_transfer_safety_schema():
     conn = get_db_connection()
     try:
         raw = _base_sqlite(conn)
-        raw.execute(
-            """
-            CREATE TABLE IF NOT EXISTS transfer_safety_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                transfer_log_id INTEGER,
-                signature TEXT NOT NULL,
-                from_branch_id INTEGER NOT NULL,
-                to_branch_id INTEGER NOT NULL,
-                username TEXT,
-                payload_json TEXT NOT NULL,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                is_undone INTEGER DEFAULT 0,
-                undone_at TEXT,
-                undone_by TEXT
-            )
-            """
-        )
-        raw.execute(
-            "CREATE INDEX IF NOT EXISTS ix_transfer_safety_sig ON transfer_safety_log(signature, is_undone, created_at)"
-        )
+        if isinstance(raw, sqlite3.Connection):
+            raw.execute("""
+                CREATE TABLE IF NOT EXISTS transfer_safety_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    transfer_log_id INTEGER,
+                    signature TEXT NOT NULL,
+                    from_branch_id INTEGER NOT NULL,
+                    to_branch_id INTEGER NOT NULL,
+                    username TEXT,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    is_undone INTEGER DEFAULT 0,
+                    undone_at TEXT,
+                    undone_by TEXT
+                )
+            """)
+            raw.execute("CREATE INDEX IF NOT EXISTS ix_transfer_safety_sig ON transfer_safety_log(signature, is_undone, created_at)")
+        else:
+            from database import _ensure_transfer_safety_schema
+            cursor = conn.cursor()
+            try:
+                _ensure_transfer_safety_schema(cursor)
+            finally:
+                cursor.close()
         raw.commit()
     finally:
         conn.close()

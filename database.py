@@ -690,6 +690,23 @@ def _ensure_optional_customer_phone(cursor):
         ON customers(phone) WHERE phone IS NOT NULL AND BTRIM(phone)<>''""")
 
 
+def _ensure_transfer_safety_schema(cursor):
+    cursor.execute("""CREATE TABLE IF NOT EXISTS transfer_safety_log (
+        id BIGSERIAL PRIMARY KEY,
+        transfer_log_id INTEGER REFERENCES transfer_logs(id) ON DELETE SET NULL,
+        signature TEXT NOT NULL,
+        from_branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+        to_branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+        username TEXT,
+        payload_json TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        is_undone INTEGER DEFAULT 0,
+        undone_at TIMESTAMP,
+        undone_by TEXT
+    )""")
+    cursor.execute("CREATE INDEX IF NOT EXISTS ix_transfer_safety_sig ON transfer_safety_log(signature,is_undone,created_at)")
+
+
 def ensure_pos_extensions_schema(connection=None):
     if connection is None and os.name == "nt":
         from offline_store import ensure_local_schema
@@ -740,6 +757,7 @@ def ensure_pos_extensions_schema(connection=None):
             cursor.execute(f"ALTER TABLE production_logs ADD COLUMN IF NOT EXISTS {column} {kind}")
         cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_pending INTEGER NOT NULL DEFAULT 0")
         cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_error TEXT")
+        _ensure_transfer_safety_schema(cursor)
 
         cursor.execute(
             """
@@ -1286,6 +1304,7 @@ def initialize_database():
             )
             """
         )
+        _ensure_transfer_safety_schema(cursor)
 
         # ====================================================
         # المصروفات

@@ -1191,6 +1191,18 @@ class ERPValueCompatibilityTests(unittest.TestCase):
                            {"id": 1, "customer_name": "Synthetic", "phone": "1",
                             "marketing_consent": 2}, {}, cache, mappings)
 
+    def test_transfer_created_by_username_is_not_resolved_as_user_id(self):
+        from sherif_erp_sync import _resolve_image
+        class TransferColumns:
+            def execute(self, sql, params=()):
+                class Result:
+                    def fetchall(self):
+                        return [("id",), ("created_by",)]
+                return Result()
+        result = _resolve_image(TransferColumns(), "tenant", "device", 7, "transfer_logs",
+                                {"id": 1, "created_by": "cashier-name"}, {}, {}, {})
+        self.assertEqual(result["created_by"], "cashier-name")
+
 
 class ERPSpecialScopeTests(unittest.TestCase):
     class _Connection:

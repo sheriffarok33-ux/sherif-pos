@@ -169,6 +169,9 @@ def _resolve_image(conn, tenant, device, branch_id, table, image, proof, columns
     for field, target in ERP_FOREIGN_KEYS.items():
         if field not in output or output[field] is None or output[field] == 0:
             continue
+        # transfer_logs.created_by is a legacy username label (TEXT), not a users.id.
+        if table == 'transfer_logs' and field == 'created_by' and isinstance(output[field], str):
+            continue
         if not _positive(output[field]):
             raise ERPConflict('Invalid ERP foreign-key value')
         output[field] = _resolve_reference(conn, tenant, device, branch_id, target, output[field],
