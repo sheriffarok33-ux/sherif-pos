@@ -730,6 +730,14 @@ def ensure_pos_extensions_schema(connection=None):
         cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS scale_code TEXT")
         cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS scale_price NUMERIC")
         cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS no_expiry INTEGER NOT NULL DEFAULT 0")
+        for column, kind in (
+            ("production_type", "TEXT"), ("source_item_id", "INTEGER"),
+            ("source_item_name", "TEXT"), ("input_quantity", "DOUBLE PRECISION DEFAULT 0.0"),
+            ("output_quantity", "DOUBLE PRECISION DEFAULT 0.0"),
+            ("loss_quantity", "DOUBLE PRECISION DEFAULT 0.0"),
+            ("sale_price", "DOUBLE PRECISION DEFAULT 0.0"),
+        ):
+            cursor.execute(f"ALTER TABLE production_logs ADD COLUMN IF NOT EXISTS {column} {kind}")
         cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_pending INTEGER NOT NULL DEFAULT 0")
         cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_error TEXT")
 
