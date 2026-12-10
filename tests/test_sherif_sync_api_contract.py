@@ -1168,6 +1168,30 @@ class ERPOutboxContractTests(unittest.TestCase):
         self.assertNotIn("sql",ERP_TABLES)
 
 
+class ERPValueCompatibilityTests(unittest.TestCase):
+    class _ColumnsConnection:
+        def execute(self, sql, params=()):
+            self.asserted = "information_schema.columns" in sql
+            class Result:
+                def fetchall(self):
+                    return [(name,) for name in ("id", "customer_name", "phone", "marketing_consent")]
+            return Result()
+
+    def test_sqlite_customer_consent_maps_to_postgresql_boolean(self):
+        from sherif_erp_sync import _resolve_image, ERPConflict
+        conn = self._ColumnsConnection()
+        cache, mappings = {}, {}
+        for value, expected in ((0, False), (1, True), (False, False), (True, True), (None, None)):
+            result = _resolve_image(conn, "tenant", "device", 7, "customers",
+                                    {"id": 1, "customer_name": "Synthetic", "phone": "1",
+                                     "marketing_consent": value}, {}, cache, mappings)
+            self.assertIs(result["marketing_consent"], expected)
+        with self.assertRaises(ERPConflict):
+            _resolve_image(conn, "tenant", "device", 7, "customers",
+                           {"id": 1, "customer_name": "Synthetic", "phone": "1",
+                            "marketing_consent": 2}, {}, cache, mappings)
+
+
 class ERPSpecialScopeTests(unittest.TestCase):
     class _Connection:
         def __init__(self,table,columns,branches=(),items=(),vouchers=()):

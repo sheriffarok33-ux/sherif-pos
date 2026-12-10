@@ -158,6 +158,13 @@ def _resolve_image(conn, tenant, device, branch_id, table, image, proof, columns
     if not isinstance(image, dict) or not _positive(image.get('id')):
         raise ERPConflict('Invalid ERP row image')
     output = dict(image)
+    # SQLite stores this consent flag as 0/1 while PostgreSQL stores BOOLEAN.
+    if table == 'customers' and 'marketing_consent' in output:
+        consent = output['marketing_consent']
+        if type(consent) is int and consent in (0, 1):
+            output['marketing_consent'] = bool(consent)
+        elif consent is not None and type(consent) is not bool:
+            raise ERPConflict('Invalid customer marketing consent value')
     refs = proof or {}
     for field, target in ERP_FOREIGN_KEYS.items():
         if field not in output or output[field] is None or output[field] == 0:
