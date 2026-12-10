@@ -1170,8 +1170,8 @@ class ERPOutboxContractTests(unittest.TestCase):
 
 class ERPSpecialScopeTests(unittest.TestCase):
     class _Connection:
-        def __init__(self,table,columns,branches=(),items=()):
-            self.table=table;self.columns=columns;self.branches=set(branches);self.items=set(items)
+        def __init__(self,table,columns,branches=(),items=(),vouchers=()):
+            self.table=table;self.columns=columns;self.branches=set(branches);self.items=set(items);self.vouchers=dict(vouchers)
         def execute(self,sql,params=()):
             normalized=" ".join(sql.lower().split())
             if 'information_schema.columns' in normalized:rows=[(name,) for name in self.columns]
@@ -1179,6 +1179,8 @@ class ERPSpecialScopeTests(unittest.TestCase):
                 rows=[(1,)] if params[0] in self.branches else []
             elif normalized.startswith('select 1 from items where branch_id='):
                 rows=[(1,)] if (params[0],params[1]) in self.items else []
+            elif normalized.startswith('select branch_id from financial_vouchers where voucher_no='):
+                value=self.vouchers.get(params[0]);rows=[(value,)] if value is not None else []
             else:raise AssertionError('Unexpected ERP scope query: '+normalized)
             class Result:
                 def __init__(self,values):self.values=values
@@ -1199,6 +1201,15 @@ class ERPSpecialScopeTests(unittest.TestCase):
         _assert_branch_scope(conn,'item_barcodes',{'item_code':'ITEM-41'},7,'Manager')
         with self.assertRaises(ERPConflict):
             _assert_branch_scope(conn,'item_barcodes',{'item_code':'OTHER'},7,'Manager')
+
+    def test_unscoped_treasury_movement_requires_same_branch_voucher(self):
+        from sherif_erp_sync import _assert_branch_scope,ERPConflict
+        conn=self._Connection('treasury_movements',{'id','branch_id','voucher_no','treasury_id'},vouchers={'V-7':7,'V-8':8})
+        _assert_branch_scope(conn,'treasury_movements',{'branch_id':None,'voucher_no':'V-7'},7,'Manager')
+        with self.assertRaises(ERPConflict):
+            _assert_branch_scope(conn,'treasury_movements',{'branch_id':None,'voucher_no':'V-8'},7,'Manager')
+        with self.assertRaises(ERPConflict):
+            _assert_branch_scope(conn,'treasury_movements',{'branch_id':None,'voucher_no':''},7,'Manager')
 
 
 class DocumentCorrectionReceiptTests(unittest.TestCase):

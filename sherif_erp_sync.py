@@ -173,6 +173,12 @@ def _assert_branch_scope(conn, table, image, branch_id, role):
     if image is None:
         return
     columns = _columns(conn, table)
+    if table == 'treasury_movements' and image.get('branch_id') is None:
+        voucher_no=str(image.get('voucher_no') or '').strip()
+        vouchers=conn.execute('SELECT branch_id FROM financial_vouchers WHERE voucher_no=%s ORDER BY id LIMIT 2',(voucher_no,)).fetchall() if voucher_no else []
+        if len(vouchers)!=1 or int(vouchers[0][0] or 0)!=branch_id:
+            raise ERPConflict('ERP treasury movement has no matching branch voucher')
+        return
     if 'branch_id' in columns:
         if int(image.get('branch_id') or 0) != branch_id:
             raise ERPConflict('ERP row is outside the authenticated branch')
