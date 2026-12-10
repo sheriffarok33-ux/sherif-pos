@@ -713,6 +713,7 @@ def ensure_pos_extensions_schema(connection=None):
         cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS image_path TEXT")
         cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS scale_code TEXT")
         cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS scale_price NUMERIC")
+        cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS no_expiry INTEGER NOT NULL DEFAULT 0")
         cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_pending INTEGER NOT NULL DEFAULT 0")
         cursor.execute("ALTER TABLE transfer_logs ADD COLUMN IF NOT EXISTS receipt_error TEXT")
 
@@ -1066,6 +1067,8 @@ def initialize_database():
             ADD COLUMN IF NOT EXISTS pieces_per_carton INTEGER DEFAULT 1
             """
         )
+
+        cursor.execute("ALTER TABLE items ADD COLUMN IF NOT EXISTS no_expiry INTEGER NOT NULL DEFAULT 0")
 
         cursor.execute(
             """
