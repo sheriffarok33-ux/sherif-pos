@@ -9,8 +9,13 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from pathlib import PosixPath
 import central_updater as updater
+
+class _WindowsOSProxy:
+    name = 'nt'
+
+    def __getattr__(self, name):
+        return getattr(os, name)
 
 class CloseTests(unittest.TestCase):
     def tearDown(self):
@@ -19,7 +24,7 @@ class CloseTests(unittest.TestCase):
     def test_frozen_sherif_does_not_start_legacy_update_service(self):
         # pos.exe uses the signed independent SHERIF channel bootstrap in main.py.
         # The legacy updater must not start a second worker for the same app.
-        with patch.object(updater, 'Path', PosixPath), patch.object(updater.os, 'name', 'nt'), \
+        with patch.object(updater, 'os', _WindowsOSProxy()), \
              patch.object(updater.sys, 'frozen', True, create=True), \
              patch.object(updater.sys, 'executable', 'C:/app/pos.exe'), \
              patch.object(updater, 'start_sherif_update_service') as update, \
@@ -117,8 +122,8 @@ class CloseTests(unittest.TestCase):
             if relative == '.updates/sherif/transaction.json': return Entry(False)
             if relative == '.updates/sherif': return Stage()
             raise AssertionError(relative)
-        root=PosixPath('/tmp/SHERIF')
-        with patch.object(updater,'Path',PosixPath), patch.object(updater.os,'name','nt'), \
+        root=Path('/tmp/SHERIF')
+        with patch.object(updater,'os',_WindowsOSProxy()), \
              patch.object(updater.sys,'frozen',True,create=True), \
              patch.object(updater.sys,'executable','C:/app/pos.exe'), \
              patch.object(updater,'checked_path',side_effect=checked), \
@@ -138,7 +143,7 @@ class CloseTests(unittest.TestCase):
             (stage/'transaction.json').write_text(json.dumps({
                 'new_sha256':hashlib.sha256(image).hexdigest()
             }),encoding='utf-8')
-            with patch.object(updater,'Path',PosixPath), patch.object(updater.os,'name','nt'), \
+            with patch.object(updater,'os',_WindowsOSProxy()), \
                  patch.object(updater.sys,'frozen',True,create=True), \
                  patch.object(updater.sys,'executable',str(executable)), \
                  patch.dict(os.environ,{'SHERIF_UPDATE_HEALTH_NONCE':'a'*32}):

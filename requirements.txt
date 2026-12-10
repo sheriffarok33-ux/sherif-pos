@@ -6,3 +6,4 @@ Pillow
 python-barcode
 requests
 num2words
+cryptography==50.0.2
