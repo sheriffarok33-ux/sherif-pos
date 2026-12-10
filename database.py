@@ -675,6 +675,21 @@ def get_remote_connection():
 # امتدادات نقطة البيع وتقارير الوردية
 # ============================================================
 
+def _ensure_optional_customer_phone(cursor):
+    """Keep server customer phone semantics compatible with local SQLite."""
+    cursor.execute("ALTER TABLE customers ALTER COLUMN phone DROP NOT NULL")
+    cursor.execute("""SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=c.conkey[1]
+        WHERE c.conrelid='customers'::regclass AND c.contype='u'
+          AND array_length(c.conkey,1)=1 AND a.attname='phone'""")
+    for (constraint_name,) in cursor.fetchall():
+        safe_name=str(constraint_name).replace('"','""')
+        cursor.execute('ALTER TABLE customers DROP CONSTRAINT "'+safe_name+'"')
+    cursor.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ux_customers_phone_nonempty
+        ON customers(phone) WHERE phone IS NOT NULL AND BTRIM(phone)<>''""")
+
+
 def ensure_pos_extensions_schema(connection=None):
     if connection is None and os.name == "nt":
         from offline_store import ensure_local_schema
@@ -696,6 +711,7 @@ def ensure_pos_extensions_schema(connection=None):
             ADD COLUMN IF NOT EXISTS marketing_consent BOOLEAN DEFAULT FALSE
             """
         )
+        _ensure_optional_customer_phone(cursor)
         cursor.execute("ALTER TABLE branches ADD COLUMN IF NOT EXISTS location TEXT")
         cursor.execute("ALTER TABLE branches ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE")
         cursor.execute("""SELECT data_type FROM information_schema.columns
@@ -1168,6 +1184,7 @@ def initialize_database():
             )
             """
         )
+        _ensure_optional_customer_phone(cursor)
 
         # ====================================================
         # المشتريات
