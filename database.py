@@ -1029,6 +1029,20 @@ def initialize_database():
             """
         )
 
+        # Additional barcode identities are shared by item_code across branches.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS item_barcodes
+            (
+                id BIGSERIAL PRIMARY KEY,
+                item_code TEXT NOT NULL,
+                namespace TEXT NOT NULL CHECK(namespace IN ('plain','scale')),
+                barcode TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('manufacturer','internal','extra','scale')),
+                UNIQUE(namespace,barcode)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS ix_item_barcodes_item_code ON item_barcodes(item_code)")
+
         # ====================================================
         # وحدات الأصناف ودفعات الصلاحية
         # ====================================================
@@ -1417,6 +1431,23 @@ def initialize_database():
             )
             """
         )
+
+        # Damage records are synchronized business history, not local-only notes.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS damaged_stock
+            (
+                id BIGSERIAL PRIMARY KEY,
+                main_branch_id INTEGER NOT NULL,
+                source_branch_id INTEGER NOT NULL,
+                item_code TEXT,
+                item_name TEXT NOT NULL,
+                quantity DOUBLE PRECISION NOT NULL DEFAULT 0,
+                damage_type TEXT NOT NULL,
+                notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS ix_damaged_stock_source_branch ON damaged_stock(source_branch_id,id)")
 
         # ====================================================
         # سجل البيع بالسالب

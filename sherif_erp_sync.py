@@ -184,6 +184,18 @@ def _assert_branch_scope(conn, table, image, branch_id, role):
         if int(conn.execute('SELECT COUNT(DISTINCT id) FROM branches WHERE id IN (%s,%s)', (source,target)).fetchone()[0]) != 2:
             raise ERPConflict('ERP transfer branch reference is invalid')
         return
+    if {'main_branch_id','source_branch_id'} <= columns:
+        main, source = int(image.get('main_branch_id') or 0), int(image.get('source_branch_id') or 0)
+        if branch_id not in (main, source):
+            raise ERPConflict('ERP damage record is outside the authenticated branch')
+        if not conn.execute('SELECT 1 FROM branches WHERE id=%s',(main,)).fetchone() or not conn.execute('SELECT 1 FROM branches WHERE id=%s',(source,)).fetchone():
+            raise ERPConflict('ERP damage branch reference is invalid')
+        return
+    if table == 'item_barcodes':
+        code=str(image.get('item_code') or '').strip()
+        if not code or not conn.execute('SELECT 1 FROM items WHERE branch_id=%s AND item_code=%s LIMIT 1',(branch_id,code)).fetchone():
+            raise ERPConflict('ERP barcode is not owned by the authenticated branch')
+        return
     parent = None
     parent_id = None
     for key, name in (('purchase_id','purchases'),('item_id','items'),('transfer_log_id','transfer_logs'),('employee_id','employees'),('treasury_id','treasuries')):

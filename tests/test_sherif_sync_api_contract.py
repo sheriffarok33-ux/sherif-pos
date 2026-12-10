@@ -1168,6 +1168,39 @@ class ERPOutboxContractTests(unittest.TestCase):
         self.assertNotIn("sql",ERP_TABLES)
 
 
+class ERPSpecialScopeTests(unittest.TestCase):
+    class _Connection:
+        def __init__(self,table,columns,branches=(),items=()):
+            self.table=table;self.columns=columns;self.branches=set(branches);self.items=set(items)
+        def execute(self,sql,params=()):
+            normalized=" ".join(sql.lower().split())
+            if 'information_schema.columns' in normalized:rows=[(name,) for name in self.columns]
+            elif normalized.startswith('select 1 from branches where id='):
+                rows=[(1,)] if params[0] in self.branches else []
+            elif normalized.startswith('select 1 from items where branch_id='):
+                rows=[(1,)] if (params[0],params[1]) in self.items else []
+            else:raise AssertionError('Unexpected ERP scope query: '+normalized)
+            class Result:
+                def __init__(self,values):self.values=values
+                def fetchone(self):return self.values[0] if self.values else None
+                def fetchall(self):return list(self.values)
+            return Result(rows)
+
+    def test_damage_rows_require_authenticated_source_or_main_branch(self):
+        from sherif_erp_sync import _assert_branch_scope,ERPConflict
+        conn=self._Connection('damaged_stock',{'id','main_branch_id','source_branch_id','item_code'},branches={1,7,8})
+        _assert_branch_scope(conn,'damaged_stock',{'main_branch_id':1,'source_branch_id':7},7,'Manager')
+        with self.assertRaises(ERPConflict):
+            _assert_branch_scope(conn,'damaged_stock',{'main_branch_id':1,'source_branch_id':8},7,'Manager')
+
+    def test_barcode_rows_require_item_owned_by_authenticated_branch(self):
+        from sherif_erp_sync import _assert_branch_scope,ERPConflict
+        conn=self._Connection('item_barcodes',{'id','item_code','namespace','barcode','kind'},items={(7,'ITEM-41')})
+        _assert_branch_scope(conn,'item_barcodes',{'item_code':'ITEM-41'},7,'Manager')
+        with self.assertRaises(ERPConflict):
+            _assert_branch_scope(conn,'item_barcodes',{'item_code':'OTHER'},7,'Manager')
+
+
 class DocumentCorrectionReceiptTests(unittest.TestCase):
     def setUp(self):
         import sqlite3
