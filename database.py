@@ -869,6 +869,12 @@ def ensure_hr_schema(connection=None):
             """
         )
 
+        # Match compatibility columns captured from the local SQLite employee tables.
+        cursor.execute("ALTER TABLE employees ADD COLUMN IF NOT EXISTS employee_name TEXT")
+        cursor.execute("ALTER TABLE employees ADD COLUMN IF NOT EXISTS salary DOUBLE PRECISION")
+        cursor.execute("ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_active INTEGER DEFAULT 1")
+        cursor.execute("ALTER TABLE employee_financial_transactions ADD COLUMN IF NOT EXISTS transaction_date TEXT")
+
         cursor.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_employees_branch
@@ -1681,6 +1687,11 @@ def initialize_database():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Match compatibility columns captured from the local SQLite employee tables.
+        cursor.execute("ALTER TABLE employees ADD COLUMN IF NOT EXISTS employee_name TEXT")
+        cursor.execute("ALTER TABLE employees ADD COLUMN IF NOT EXISTS salary DOUBLE PRECISION")
+        cursor.execute("ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_active INTEGER DEFAULT 1")
+        cursor.execute("ALTER TABLE employee_financial_transactions ADD COLUMN IF NOT EXISTS transaction_date TEXT")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_employees_branch ON employees(branch_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_employees_name ON employees(LOWER(TRIM(full_name)))")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_employees_phone ON employees(phone)")
